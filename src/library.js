@@ -1126,6 +1126,39 @@ const Library = (() => {
     return out;
   }
 
-  return { SOURCES, STAGES, CHAINS, COMPONENT_OF_STAGE, LOSS_GROUPS, GROUPS, ITEMS, ITEM_BY_ID, itemState, newDevice, blankProject, exampleProject, solarExampleProject, hybridExampleProject, bessExampleProject, normalise, items: ITEMS };
+  /* ---------- uncertainty files, through LossStack ---------- */
+  /* Takes the terms and the speed-to-energy factor of LossStack's project `p` into `state`, for a project both
+     tools work on. Terms an earlier version of the files gave and this one does not go back to the starting value.
+     An item changed by hand since keeps the change unless the file's own value changed.
+     Returns the names of masts left out: file terms are already averaged over the masts, so one mast carries them. */
+  const UNC_SRC = 'coderenewables.uncertainty/1';
+  const isFile = st => !!(st && st.evidence && st.evidence.src === UNC_SRC);
+  const sameEv = (a, b) => a.evidence.mode === b.evidence.mode && a.evidence.by === b.evidence.by && (a.evidence.applied || {}).v === (b.evidence.applied || {}).v;
+  const inUse = st => st.mode === st.evidence.mode && (st.mode === 'none' || (st.entered || {}).v === (st.evidence.applied || {}).v);
+  function applyUncertainty(state, p) {
+    const had = state.uncertainty, inc = p.uncertainty && p.uncertainty.schema ? p.uncertainty : null;
+    if (!had && !inc) return [];
+    const take = (into, defs, from) => defs.forEach(d => {
+      const cur = into[d.id], next = isFile((from || {})[d.id]) ? from[d.id] : null;
+      if (next) { if (!(isFile(cur) && !inUse(cur) && sameEv(cur, next))) into[d.id] = Object.assign(itemState(d), JSON.parse(JSON.stringify(next))); }
+      else if (isFile(cur)) { if (inUse(cur)) into[d.id] = itemState(d); else delete cur.evidence; }
+    });
+    take(state.items, ITEMS.filter(d => !d.device && d.domain !== 'loss' && d.domain !== 'bess'), p.items);
+    const mastItems = ((p.devices || [])[0] || {}).items, mastDefs = ITEMS.filter(d => d.device === 'mast');
+    let left = [];
+    if (mastItems && mastDefs.some(d => isFile(mastItems[d.id]))) {
+      const carries = d => mastDefs.some(x => isFile((d.items || {})[x.id]));
+      const mast = state.devices.find(carries) || state.devices.find(d => d.type === 'mast') || newDevice('mast');
+      left = state.devices.filter(d => d !== mast && d.type === 'mast');
+      state.devices = [mast, ...state.devices.filter(d => d !== mast && d.type !== 'mast')];
+    }
+    state.devices.filter(d => d.type === 'mast').forEach((d, i) => take(d.items, mastDefs, i === 0 ? mastItems : null));
+    const was = had && had.sensitivity;
+    if (!(inc && inc.sensitivity) && was && state.energy.sensMode === 'entered' && state.energy.sens === was.value) state.energy.sensMode = 'computed';
+    if (inc) state.uncertainty = JSON.parse(JSON.stringify(inc)); else delete state.uncertainty;
+    return left.map(d => d.name || 'Mast');
+  }
+
+  return { SOURCES, STAGES, CHAINS, COMPONENT_OF_STAGE, LOSS_GROUPS, GROUPS, ITEMS, ITEM_BY_ID, itemState, newDevice, applyUncertainty, blankProject, exampleProject, solarExampleProject, hybridExampleProject, bessExampleProject, normalise, items: ITEMS };
 })();
 if (typeof module !== 'undefined') module.exports = Library;

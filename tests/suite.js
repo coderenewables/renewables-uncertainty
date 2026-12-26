@@ -128,6 +128,46 @@ function lossProject(gross) {
       }, 10000);
       assert.ok(p, 'P50 did not follow');
     });
+    // LossStack gets the uncertainty files: the terms and the factor follow, and the report lists what has no evidence
+    const fixture = f => JSON.parse(fs.readFileSync(path.join(lsDir, 'tests/fixtures', f), 'utf8'));
+    const unc = ['energywakecalc-1.0.0.summary', 'uncertainty-gokaatru-mast-1', 'uncertainty-gokaatru-mast-2', 'uncertainty-windwhisper', 'uncertainty-energywakecalc'].reduce((s, f) => {
+      const r = LS.fromJson(W, fixture(f + '.json'), s); assert.ok(!r.error, r.error); return r.state;
+    }, LS.defaultState(W, 'wind'));
+    const send = s => ls2.evaluate(v => CRSuite.write('lossstack', v), Object.assign(lossProject(), { state: s, wattoddsProject: LS.toWattOdds(W, s) }));
+    const apply = async () => {
+      await wo.waitForFunction(() => /LossStack has new losses/.test((document.querySelector('.crs-notice') || {}).textContent || ''), null, { timeout: 8000 });
+      await wo.click('.crs-notice button.crs-btn.primary');
+    };
+    const mine = f => until(async () => { const c = await wo.evaluate(() => CRSuite.current()), p = c.sections.wattodds.value.project; return f(p) ? p : null; });
+    await check('uncertainty files reach WattOdds through the shared project', async () => {
+      await send(unc); await apply();
+      const p = await mine(x => x.uncertainty);
+      assert.strictEqual(p.energy.sens, 1.45);
+      assert.strictEqual(p.items.mcp.entered.v, 2.02);
+      assert.strictEqual(p.items.ref_consistency.mode, 'none');
+      assert.strictEqual(p.devices.length, 1);
+      assert.strictEqual(p.devices[0].items.cup_op.entered.v, 1.2);
+    });
+    await check('the full report lists the items without evidence, with a line for the analyst', async () => {
+      await wo.click('button[data-act="mode"][data-val="steps"]');
+      await wo.click('.stage-btn[data-stage="results"]');
+      const txt = await wo.$eval('#openItems', e => e.textContent);
+      assert.ok(/Wind speed distribution/.test(txt) && /no method/.test(txt) && /Accepted by the analyst/.test(txt), txt);
+      assert.ok(!/Long-term correction/.test(txt), 'a supported item is not listed');
+      if (process.argv[4]) await (await wo.$('#openItems')).screenshot({ path: path.join(process.argv[4], 'open-items.png') });
+    });
+    await check('cards say where a value came from and what covers an item', async () => {
+      await wo.click('.stage-btn[data-stage="historical"]');
+      assert.ok(/Calculated, gokaatru 2026\.12\.4: months and r2, average of 2 masts/.test(await wo.$eval('#it-mcp', e => e.textContent)));
+      assert.ok(/Already counted in/.test(await wo.$eval('#it-ref_consistency', e => e.textContent)));
+      assert.ok(/No evidence yet/.test(await wo.$eval('#it-ws_dist', e => e.textContent)));
+      if (process.argv[4]) await wo.screenshot({ path: path.join(process.argv[4], 'historical.png'), fullPage: true });
+    });
+    await check('terms go back to the starting values when LossStack drops the files', async () => {
+      await send(LS.sanitize(W, Object.assign({}, unc, { uncertainty: [] }))); await apply();
+      const p = await mine(x => !x.uncertainty);
+      assert.strictEqual(p.energy.sensMode, 'computed'); assert.strictEqual(p.items.mcp.mode, 'calc'); assert.ok(!p.items.mcp.evidence);
+    });
     await ls2.close();
 
     await check('no page errors', async () => {
