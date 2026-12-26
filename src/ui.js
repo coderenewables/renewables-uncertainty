@@ -262,6 +262,16 @@
   function sourcesHtml(ids) {
     return `<div class="srcs">${(ids || []).map(k => { const s = Lb.SOURCES[k]; if (!s) return ''; return s.u ? `<a href="${esc(s.u)}" target="_blank" rel="noopener">${esc(s.t)}</a>` : `<span>${esc(s.t)}</span>`; }).join('')}</div>`;
   }
+  /* where an item's value came from, when an uncertainty file gave it */
+  function fileLine(st, it) {
+    const s = E.fileEvidence(st), e = st.evidence;
+    if (s === 'none') return it && it.unsupported ? 'No evidence yet. This is the starting value.' : '';
+    if (s === 'dormant') return '';
+    const from = [e.tool, e.version].filter(Boolean).join(' '), by = Lb.ITEM_BY_ID[e.by];
+    if (e.mode === 'none') return `Already counted in “${by ? by.name : e.by}” (${from}).`;
+    const how = { measured: 'Measured', calculated: 'Calculated', documented: 'From a document', analyst: 'Entered by the analyst', assumed: 'Assumed, not specific to this site' }[e.basis] || 'Given';
+    return `${how}, ${from}: ${String(e.method || '').replace(/_/g, ' ')}${e.masts > 1 ? `, average of ${e.masts} masts` : ''}${s === 'edited' ? ` (changed since: the file says ${e.applied.v} %)` : ''}.`;
+  }
   function itemCard(def, path, key) {
     const st = getPath(state, path) || Lb.itemState(def);
     if (!getPath(state, path)) setPath(state, path, st);
@@ -299,11 +309,13 @@
       }
     } else if (mode === 'default') {
       body = `<p class="computed">Generic value: <b data-live="v|${key}">${vt.v}</b>. ${esc(def.info && def.info.values || '')}</p>`;
+    } else if (it && it.coveredBy) {
+      body = '';
     } else {
       body = `<p class="note">Excluded from the total. Keep this only if the item really does not apply to your project.</p>`;
     }
     const info = def.info || {};
-    const evLine = ReportImport.evidenceLine(st);
+    const fLine = fileLine(st, it), evLine = fLine || ReportImport.evidenceLine(st);
     return `<section class="item ${mode === 'none' ? 'off' : ''}" id="it-${esc(key)}">
       <div class="item-head">
         <div class="item-title"><h3>${esc(def.name)}</h3><code>${esc(def.cat)} / ${esc(def.sub)}</code></div>
@@ -311,7 +323,7 @@
       </div>
       <div class="modes" role="group" aria-label="How to set this item">${modes.map(m => `<button data-mode="${path}" data-key="${esc(key)}" data-val="${m}" aria-pressed="${mode === m}">${MODE_LABEL[m]}</button>`).join('')}</div>
       ${body}
-      ${evLine ? `<p class="ri-ev"><b>From a report.</b> ${esc(evLine)}</p>` : ''}
+      ${evLine ? `<p class="ri-ev">${fLine ? '' : '<b>From a report.</b> '}${esc(evLine)}</p>` : ''}
       ${def.note ? `<p class="formula">${esc(def.note)}</p>` : ''}
       <details class="about"><summary>What this is and how to reduce it</summary><div class="about-body">
         ${info.what ? `<p><b>What it is.</b> ${esc(info.what)}</p>` : ''}
@@ -1016,6 +1028,19 @@
     return `${grid(isSolar() ? SC : WC, '')}
       <p class="formula">Correlation between ${resWord()} categories. 0 treats them as independent, the most common practice. Positive values increase the total.</p>`;
   }
+  /* The items nobody has given evidence for. A P90 may go out with them if the analyst accepts them by name. */
+  function openItems() {
+    const list = result.model.items.filter(i => i.unsupported);
+    if (!list.length) return '';
+    const share = {}; result.contrib.forEach(c => { share[c.key] = c.share; });
+    const why = {}; ((state.uncertainty || {}).not_estimated || []).forEach(g => { if (g && typeof g.reason === 'string') why[g.id] = g.reason.replace(/_/g, ' '); });
+    const rows = list.slice().sort((a, b) => (share[b.key] || 0) - (share[a.key] || 0)).map(i => `<tr><td class="txt">${esc(i.name)}</td><td>${i.domain === 'loss' ? `${fx(i.L, 1)} % ± ${fx(i.sigma, 2)}` : `${fx(i.sigma, 2)} %`}</td><td>${share[i.key] ? fx(share[i.key] * 100, 1) + ' %' : '–'}</td><td class="txt">${esc(why[i.id] || '')}</td></tr>`).join('');
+    const total = list.reduce((s, i) => s + (share[i.key] || 0), 0);
+    return `<section class="panel" id="openItems"><header><h3>Items without evidence</h3><span class="computed">${list.length} items, ${fx(total * 100, 0)} % of the variance</span></header>
+      <p>These are still at WattOdds' starting values. The P-values above include them.</p>
+      <div class="tblwrap"><table class="t"><thead><tr><th>Item</th><th>Value used</th><th>Share (${hzLabel()})</th><th>Why no estimate</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p>Accepted by the analyst: ______________________ &nbsp; Date: ______________</p></section>`;
+  }
   function registerTable() {
     const S = result.en.S || 1;
     const contrib = {}; result.contrib.forEach(c => { contrib[c.key] = c; });
@@ -1025,7 +1050,7 @@
       const la = E.lossAt(it, result.focusN);
       const val = it.domain === 'ws' ? pct(it.sigma) + ' ws' : it.domain === 'res' ? pct(it.sigma) + ' irr' : it.domain === 'en' ? pct(it.sigma) + ' en' : it.time === 'horizon' ? `${fx(it.L, 2)} ± ${fx(it.sigma, 2)} %/yr` : `${fx(it.L, 1)} % ± ${fx(it.sigma, 2)}`;
       const ens = E.isRes(it.domain) ? (it._S != null ? it._S : S) * it.sigma : it.domain === 'en' ? it.sigma : la.s / Math.max(0.05, 1 - la.L / 100);
-      return `<tr><td class="txt">${esc(it.name)}${it.deviceName ? `<br><span class="computed">${esc(it.deviceName)}</span>` : ''}</td>${isHybrid() ? `<td>${COMP_LABEL[it.comp] || ''}</td>` : ''}<td>${esc(stageOrderName(it.stage))}</td><td>${esc(it.cat)}<br>${esc(it.sub)}</td><td>${esc(E.IEC_BASIS[it.mode])}</td><td>${TIER[it.tier].label}</td><td>${val}</td><td>${pct(ens)}</td><td>${c ? fx(c.share * 100, 1) + ' %' : '–'}</td></tr>`;
+      return `<tr><td class="txt">${esc(it.name)}${it.deviceName ? `<br><span class="computed">${esc(it.deviceName)}</span>` : ''}</td>${isHybrid() ? `<td>${COMP_LABEL[it.comp] || ''}</td>` : ''}<td>${esc(stageOrderName(it.stage))}</td><td>${esc(it.cat)}<br>${esc(it.sub)}</td><td>${esc(E.basisOf(it))}</td><td>${TIER[it.tier].label}</td><td>${val}</td><td>${pct(ens)}</td><td>${c ? fx(c.share * 100, 1) + ' %' : '–'}</td></tr>`;
     }).join('');
     return `<div class="tblwrap" style="max-height:520px"><table class="t"><thead><tr><th>Item</th>${isHybrid() ? '<th>Plant</th>' : ''}<th>Stage</th><th>${hasSolar() ? 'Category / subcategory' : 'IEC category / subcategory'}</th><th>Basis</th><th>Evidence</th><th>Value</th><th>Energy σ</th><th>Share (${hzLabel()})</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
@@ -1048,6 +1073,7 @@
       <section class="panel"><header><h3>Where the uncertainty comes from</h3><span class="computed">share of total variance, ${hzLabel()}</span></header>${stageBars()}${legend()}</section>
       <section class="panel"><header><h3>Largest single items</h3></header>${topItems(10)}</section>
       <section class="panel"><header><h3>What the total rests on</h3></header>${mixBar(r.mix, true)}${legend()}<p>${mixText ? 'Of the variance: ' + mixText + '.' : ''} ${r.none.length ? r.none.length + ' item' + (r.none.length > 1 ? 's are' : ' is') + ' excluded.' : 'No items are excluded.'}</p></section>
+      ${openItems()}
       <section class="panel"><header><h3>Improve these first</h3><span class="computed">P90 gain if the item's uncertainty were halved</span></header>${reduceList()}</section>
       <section class="panel"><header><h3>Reality checks</h3></header><div class="checks">${checksHtml()}</div></section>
       <section class="panel"><header><h3>Monte Carlo check</h3></header><div id="mcBox">${mcHtml()}</div></section>
@@ -1390,14 +1416,16 @@
       ['σ total (%)', ...Ns.map(N => +r.H[N].sigma.toFixed(3))],
       [], ['Evidence mix (' + hzLabel() + ', share of variance)'], ...TIER_ORDER.map(t => [TIER[t].label, +(r.mix[t] * 100).toFixed(1)]),
     ];
+    const openList = r.model.items.filter(i => i.unsupported);
+    if (openList.length) sum.push([], ['Items without evidence, at WattOdds\' starting values'], ...openList.map(i => [i.name, +i.sigma.toFixed(3)]), ['Accepted by the analyst (name, date)', '']);
     if (mc) { sum.push([], ['Monte Carlo P90 (GWh/yr)', ...Ns.map(N => mc[N] ? +mc[N].pv.P90.toFixed(3) : '')]); }
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(sum), 'Summary');
-    const reg = [['Plant', 'Stage', 'Item', 'Device', 'Category', 'Subcategory', 'Basis', 'Evidence', 'Domain', 'Loss (%, or %/yr for degradation)', 'σ (%, pts for losses, %/yr for degradation)', 'Yearly variability (pts)', 'Energy σ ' + hzLabel() + ' (%)', 'Share of variance ' + hzLabel() + ' (%)', 'Sources', 'Report evidence']];
+    const reg = [['Plant', 'Stage', 'Item', 'Device', 'Category', 'Subcategory', 'Basis', 'Evidence', 'Domain', 'Loss (%, or %/yr for degradation)', 'σ (%, pts for losses, %/yr for degradation)', 'Yearly variability (pts)', 'Energy σ ' + hzLabel() + ' (%)', 'Share of variance ' + hzLabel() + ' (%)', 'Sources', 'Evidence source']];
     const stOfItem = it => (it.deviceId ? ((state.devices.find(d => d.id === it.deviceId) || {}).items || {})[it.id] : (state.items || {})[it.id]);
     r.model.items.forEach(it => {
       const la = E.lossAt(it, r.focusN);
       const ens = E.isRes(it.domain) ? (it._S != null ? it._S : S) * it.sigma : it.domain === 'en' ? it.sigma : la.s / Math.max(0.05, 1 - la.L / 100);
-      reg.push([COMP_LABEL[it.comp] || (isSolar() ? 'Solar' : 'Wind'), stageOrderName(it.stage), it.name, it.deviceName || '', it.cat, it.sub, E.IEC_BASIS[it.mode], TIER[it.tier].label, it.domain === 'ws' ? 'wind speed' : it.domain === 'res' ? 'irradiance' : it.domain === 'en' ? 'energy' : 'loss', it.domain === 'loss' ? +it.L.toFixed(3) : '', +it.sigma.toFixed(4), it.iav ? +it.iav.toFixed(3) : '', +ens.toFixed(4), contrib[it.key] ? +(contrib[it.key].share * 100).toFixed(2) : '', (it.def.src || []).map(k => Lb.SOURCES[k] && Lb.SOURCES[k].t).filter(Boolean).join('; '), ReportImport.evidenceLine(stOfItem(it))]);
+      reg.push([COMP_LABEL[it.comp] || (isSolar() ? 'Solar' : 'Wind'), stageOrderName(it.stage), it.name, it.deviceName || '', it.cat, it.sub, E.basisOf(it), TIER[it.tier].label, it.domain === 'ws' ? 'wind speed' : it.domain === 'res' ? 'irradiance' : it.domain === 'en' ? 'energy' : 'loss', it.domain === 'loss' ? +it.L.toFixed(3) : '', +it.sigma.toFixed(4), it.iav ? +it.iav.toFixed(3) : '', +ens.toFixed(4), contrib[it.key] ? +(contrib[it.key].share * 100).toFixed(2) : '', (it.def.src || []).map(k => Lb.SOURCES[k] && Lb.SOURCES[k].t).filter(Boolean).join('; '), fileLine(stOfItem(it) || {}, it) || ReportImport.evidenceLine(stOfItem(it))]);
     });
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(reg), 'Register');
     // gross to net at the period on screen: every loss, the energy it takes and what is left
@@ -1490,7 +1518,7 @@
       res => { if (suiteProj && suiteProj.id === id) suiteRev = res.sectionRev; },
       () => CRSuite.notice('This change could not be saved to the project.'));
   }
-  // lossstack: the WattOdds project LossStack built. Only loss and storage items come across, plus energy and plant.
+  // lossstack: the WattOdds project LossStack built. Loss and storage items come across, energy and plant, and what its uncertainty files gave.
   function applyLossStack(section) {
     const p = section.value && section.value.wattoddsProject;
     if (!p || typeof p !== 'object') return;
@@ -1499,6 +1527,8 @@
       if (!d || (d.domain !== 'loss' && d.domain !== 'bess')) return;
       state.items[id] = Object.assign({}, state.items[id], p.items[id]);
     });
+    const left = Lb.applyUncertainty(state, p);
+    if (left.length) CRSuite.notice(`The uncertainty files are averages over the masts, so one mast carries them. Removed: ${left.join(', ')}.`);
     if (p.energy && typeof p.energy === 'object') Object.assign(state.energy, p.energy);
     if (p.pv && typeof p.pv === 'object') state.pv = Object.assign(state.pv || {}, p.pv);
     if (p.plant && p.plant.nTurbines) {

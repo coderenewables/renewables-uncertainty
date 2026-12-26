@@ -215,7 +215,31 @@ const Engine = (() => {
     out.L = clamp(num(out.L, 0), -30, 95);
     out.mode = mode;
     out.tier = TIER_OF_MODE[mode] || 'generic';
+    const ev = fileEvidence(st);
+    if (ev === 'current') {
+      if (mode === 'none') out.coveredBy = st.evidence.by;
+      else if (st.evidence.basis === 'assumed') out.tier = 'generic';
+    }
     return out;
+  }
+  /* ---------- uncertainty files (coderenewables.uncertainty/1), merged by LossStack ---------- */
+  /* 'none': the item came from no file; 'current': the file's value is in use; 'edited' or 'dormant': changed since */
+  const UNC_SRC = 'coderenewables.uncertainty/1';
+  function fileEvidence(st) {
+    const e = st && st.evidence;
+    if (!e || typeof e !== 'object' || e.src !== UNC_SRC) return 'none';
+    if (st.mode !== e.mode) return 'dormant';
+    if (e.mode === 'none') return 'current';
+    return Math.abs(num(st.entered && st.entered.v, NaN) - num(e.applied && e.applied.v, NaN)) < 1e-9 ? 'current' : 'edited';
+  }
+  /* Still at WattOdds' starting value: nobody has said anything about this item. */
+  function atDefault(def, st, lib) {
+    const mode = st && st.mode ? st.mode : def.defaultMode;
+    if (mode === 'default') return true;
+    if (mode !== def.defaultMode || !st) return !st;
+    const base = lib.itemState(def), inputs = st.inputs || {};
+    if (mode === 'desc' && num(st.choice, base.choice) !== base.choice) return false;
+    return Object.keys(base.inputs).every(k => inputs[k] === undefined || inputs[k] === base.inputs[k]);
   }
   function fieldValues(fields, inputs) {
     const o = {};
@@ -225,14 +249,20 @@ const Engine = (() => {
   const TIER_OF_MODE = { calc: 'calc', entered: 'site', desc: 'desc', default: 'generic', none: 'none' };
   const IEC_BASIS = { calc: 'other_calculation', entered: 'project_specific_assumption', desc: 'project_specific_assumption', default: 'generic assumption', none: 'not_considered' };
 
+  /* the basis column of the register */
+  const basisOf = it => (it.coveredBy ? 'included in another item' : it.tier === 'generic' ? IEC_BASIS.default : IEC_BASIS[it.mode]);
+
   /* ---------- build the uncertainty model (item level) ---------- */
   function buildModel(project, lib) {
     const ctx = buildContext(project, lib);
     const tech = ctx.tech;
     const items = [];
+    /* A project that came with uncertainty files says what was assessed, so an item nobody touched is unsupported. */
+    const fromFiles = !!(project.uncertainty && project.uncertainty.schema) && !!lib.itemState;
+    const support = (def, st, r) => { if (fromFiles && r.mode !== 'none' && atDefault(def, st, lib)) { r.tier = 'generic'; r.unsupported = true; } return r; };
     const push = (def, st, extra) => {
       if (def.when && !def.when(ctx)) return;
-      const r = evalItem(def, st, ctx);
+      const r = support(def, st, evalItem(def, st, ctx));
       items.push(Object.assign({ key: def.id, id: def.id, def, name: def.name, stage: def.stage, cat: def.cat, sub: def.sub, domain: def.domain, time: def.time || 'static', dist: def.dist || 'normal', reducible: def.reducible !== false }, r, extra || {}));
     };
     const devices = [];
@@ -242,7 +272,7 @@ const Engine = (() => {
         const dctx = Object.assign({}, ctx, { device: dv, wsMeas: ctx.wsAt(dv.height) });
         const dItems = [];
         lib.items.filter(d => d.device === dv.type).forEach(def => {
-          const r = evalItem(def, (dv.items || {})[def.id], dctx);
+          const dst = (dv.items || {})[def.id], r = support(def, dst, evalItem(def, dst, dctx));
           const it = Object.assign({ key: dv.id + ':' + def.id, id: def.id, def, name: def.name, stage: def.stage, cat: def.cat, sub: def.sub, domain: 'ws', time: 'static', dist: 'normal', reducible: def.reducible !== false, deviceId: dv.id, deviceName: dv.name || (dv.type === 'lidar' ? 'Lidar' : 'Mast') }, r);
           items.push(it); dItems.push(it);
         });
@@ -745,6 +775,7 @@ const Engine = (() => {
     const add = (level, id, text, part) => out.push({ level, id, text, part: part || null });
     const windChecks = (rr, pre) => {
       const en = rr.en, ctx = rr.model.ctx;
+      if (en.p50Source === 'entered' && en.sSource === 'computed' && ctx.meanWs === 7 && ctx.k === 2) add('warn', pre + 'sens', `The speed-to-energy factor (${en.S.toFixed(2)}) comes from the starting wind climate of 7.0 m/s and k 2.0, not from your site. Set the mean wind speed and k, or enter the factor from your energy calculation: P90 depends on it.`, 'w.turbines');
       if (en.grossCf > 0.65) add('warn', pre + 'grosscf', `Gross capacity factor is ${(en.grossCf * 100).toFixed(0)} %. Few sites exceed 60 %: check the gross energy, the turbine count and the rated power.`, 'w.turbines');
       else if (en.grossCf > 0 && en.grossCf < 0.15) add('warn', pre + 'grosscf', `Gross capacity factor is only ${(en.grossCf * 100).toFixed(0)} %. Check the mean wind speed, the gross energy and the rated power.`, 'w.turbines');
       if (en.p50Source === 'entered' && en.netComputed > 0) {
@@ -778,9 +809,11 @@ const Engine = (() => {
       if (c.connFrac < 0.5) add('note', 'conn', `The connection is ${(c.connFrac * 100).toFixed(0)} % of combined capacity. Curtailment at the export limit is large and depends on the hourly shape: confirm it with a time-series simulation.`, 'grid');
     } else if (r.tech === 'solar') solarChecks(r, '');
     else windChecks(r, '');
+    const open = r.model.items.filter(i => i.unsupported).length;
+    if (open) add('note', 'unsupported', `${open} item${open === 1 ? ' is' : 's are'} still at the starting value, with no evidence. The full report lists them for the analyst to accept.`);
     return out;
   }
 
-  return { Z, PLEVELS, gamma, cholesky, rng, weibullFromMoments, airDensity, genericCurve, parseCurve, customCurve, curveFor, meanPower, buildContext, evalItem, buildModel, energy, combine, pvalues, contributions, evaluate, evaluateHybrid, monteCarlo, techSampler, itemSampler, climateSigma, lossAt, p50Factor, techOf, forTech, hybridStageOf, exportLimitLoss, isRes, TIER_OF_MODE, IEC_BASIS, num, clamp, lossBridge, sanity, BRIDGE_ORDER, grossOf };
+  return { Z, PLEVELS, gamma, cholesky, rng, weibullFromMoments, airDensity, genericCurve, parseCurve, customCurve, curveFor, meanPower, buildContext, evalItem, fileEvidence, atDefault, basisOf, UNC_SRC, buildModel, energy, combine, pvalues, contributions, evaluate, evaluateHybrid, monteCarlo, techSampler, itemSampler, climateSigma, lossAt, p50Factor, techOf, forTech, hybridStageOf, exportLimitLoss, isRes, TIER_OF_MODE, IEC_BASIS, num, clamp, lossBridge, sanity, BRIDGE_ORDER, grossOf };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

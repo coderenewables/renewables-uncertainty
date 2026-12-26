@@ -288,4 +288,67 @@ t('plausibility checks flag impossible inputs and stay quiet on the examples', (
   assert.ok(E.sanity(c, E.evaluate(c, L)).some(x => x.id === 'clip'));
 });
 
+/* ---------- uncertainty files, merged by LossStack ---------- */
+const uSrc = E.UNC_SRC;
+const uv = (v, basis, x) => Object.assign({ mode: 'entered', entered: { v }, evidence: { src: uSrc, mode: 'entered', applied: { v }, tool: 'gokaatru', version: '1', basis, method: 'm', masts: 1 } }, x);
+const uc = by => ({ mode: 'none', evidence: { src: uSrc, mode: 'none', by, applied: {}, tool: 'gokaatru', version: '1', basis: 'measured', method: 'm', masts: 1 } });
+const uProject = () => ({ schema: 'wind-uncertainty/1', tech: 'wind', energy: { p50Mode: 'entered', p50: 100, sensMode: 'entered', sens: 1.45 },
+  items: { mcp: uv(2, 'calculated'), ref_consistency: uc('mcp'), vert_model: uv(1.5, 'assumed'), vert_prop: uc('vert_model'), wake_int: { mode: 'entered', entered: { L: 9, s: 2, iav: 0 } } },
+  devices: [{ type: 'mast', items: { cup_op: uv(1.2, 'documented') } }],
+  uncertainty: { schema: 'coderenewables.uncertainty-merged/1', files: [], sensitivity: { value: 1.45 }, not_estimated: [{ id: 'ws_dist', reason: 'no_method' }], notes: [] } });
+const uRun = p => { const r = E.evaluate(L.normalise(p), L); return { r, it: id => r.model.items.find(i => i.id === id) }; };
+
+t('files: evidence decides the tier, and an assumed value is generic', () => {
+  const { r, it } = uRun(uProject());
+  assert.strictEqual(it('mcp').tier, 'site'); assert.strictEqual(it('vert_model').tier, 'generic'); assert.strictEqual(it('cup_op').tier, 'site');
+  assert.strictEqual(r.en.S, 1.45);
+});
+t('files: a covered item adds nothing and names what covers it', () => {
+  const { it } = uRun(uProject());
+  assert.strictEqual(it('ref_consistency').sigma, 0); assert.strictEqual(it('ref_consistency').coveredBy, 'mcp');
+  assert.strictEqual(E.basisOf(it('ref_consistency')), 'included in another item');
+  assert.strictEqual(E.basisOf(it('vert_model')), E.IEC_BASIS.default);
+});
+t('files: untouched items are unsupported and generic; touching one or giving a value clears it', () => {
+  const p = uProject(), a = uRun(p);
+  ['ws_dist', 'horiz_approp', 'cup_daq', 'ws_iav', 'env_icing'].forEach(id => { assert.ok(a.it(id).unsupported, id); assert.strictEqual(a.it(id).tier, 'generic', id); });
+  ['mcp', 'vert_model', 'ref_consistency', 'wake_int'].forEach(id => assert.ok(!a.it(id).unsupported, id));
+  assert.ok(E.sanity(L.normalise(p), a.r).some(c => c.id === 'unsupported'));
+  p.items.horiz_approp = { mode: 'desc', choice: 1 };
+  p.items.ws_dist = { mode: 'none' };
+  const b = uRun(p); assert.strictEqual(b.it('horiz_approp').tier, 'desc'); assert.ok(!b.it('horiz_approp').unsupported && !b.it('ws_dist').unsupported);
+});
+t('files: an edited value counts as the analyst\'s own', () => {
+  const p = uProject(); p.items.vert_model.entered.v = 3;
+  assert.strictEqual(uRun(p).it('vert_model').tier, 'site');
+  assert.strictEqual(E.fileEvidence(p.items.vert_model), 'edited');
+});
+t('files: a project without them is evaluated as before', () => {
+  const p = L.blankProject(), r = E.evaluate(p, L);
+  assert.ok(!r.model.items.some(i => i.unsupported || i.coveredBy)); assert.strictEqual(r.model.items.find(i => i.id === 'horiz_approp').tier, 'desc');
+});
+t('a P50 with the starting wind climate is warned about, and not once the climate or factor is set', () => {
+  const has = f => { const p = L.blankProject(); Object.assign(p.energy, { p50Mode: 'entered', p50: 200 }); f(p); return E.sanity(p, E.evaluate(p, L)).some(c => c.id === 'sens'); };
+  assert.ok(has(() => {})); assert.ok(!has(p => { p.climate.meanWs = 8; })); assert.ok(!has(p => { p.energy.sensMode = 'entered'; }));
+});
+t('shared project: file terms come in, hand changes stay, and terms go when the files go', () => {
+  const s = L.blankProject(), src = uProject();
+  assert.deepStrictEqual(L.applyUncertainty(s, src), []);
+  assert.strictEqual(s.items.mcp.entered.v, 2); assert.strictEqual(s.devices[0].items.cup_op.entered.v, 1.2);
+  s.items.mcp.entered.v = 2.6; L.applyUncertainty(s, src);
+  assert.strictEqual(s.items.mcp.entered.v, 2.6, 'the same file does not undo a hand change');
+  const next = uProject(); next.items.mcp = uv(1.8, 'measured'); L.applyUncertainty(s, next);
+  assert.strictEqual(s.items.mcp.entered.v, 1.8, 'a new value does');
+  s.items.vert_model.entered.v = 2.2; s.energy.sensMode = 'entered'; s.energy.sens = 1.45;
+  L.applyUncertainty(s, { items: {}, energy: {} });
+  assert.deepStrictEqual(s.items.mcp, L.itemState(L.ITEM_BY_ID.mcp)); assert.strictEqual(s.items.vert_model.entered.v, 2.2);
+  assert.ok(!s.uncertainty && !s.items.vert_model.evidence); assert.strictEqual(s.energy.sensMode, 'computed');
+});
+t('shared project: averaged mast terms are carried by one mast', () => {
+  const s = L.blankProject(); s.devices.push(L.newDevice('mast', { name: 'Mast 2' }), L.newDevice('lidar'));
+  assert.deepStrictEqual(L.applyUncertainty(s, uProject()), ['Mast 2']);
+  assert.strictEqual(s.devices.map(d => d.type).join(), 'mast,lidar');
+  const before = JSON.stringify(s); L.applyUncertainty(s, uProject()); assert.strictEqual(JSON.stringify(s), before, 'applying twice changes nothing');
+});
+
 console.log(`\n${pass} passed`);

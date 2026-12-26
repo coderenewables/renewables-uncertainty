@@ -69,11 +69,22 @@ node tests/suite.js <home-page> <loss-stack>  # suite project: LossStack opens i
 
 The browser checks use Playwright (`npm i playwright`).
 
+## Uncertainty files
+
+A project from LossStack can carry the uncertainty that gokaatru, WindWhisper and EnergyWakeCalc worked out (`coderenewables.uncertainty/1`, described in LossStack's `docs/uncertainty-files.md`). In such a project:
+
+- each term is an entered value with its source shown on the card, and the speed-to-energy factor is the one from the energy calculation;
+- a term the file calls `assumed` counts as a generic default, not as a site value;
+- an item already inside another term adds nothing, and its card says which term covers it;
+- every item still at WattOdds' starting value, losses included, counts as generic and is listed in the full report under **Items without evidence**, with a line for the analyst to accept them. Picking another option or entering a value takes an item off the list. To accept the starting value as your own, enter it.
+
+Other projects are evaluated as before. One new check applies to all of them: a P50 entered from elsewhere, with the wind climate still at the starting 7.0 m/s and k 2.0, gets a warning, because the speed-to-energy factor then isn't the site's.
+
 ## Suite project
 
 WattOdds can work on the same project as WindNudge, SolarNudge and LossStack, with the project bar at the top of the page. The shared storage and the bar come from `https://coderenewables.com/suite/v1/suite.js`, loaded deferred. Without it, WattOdds works as before.
 
-- **Reads:** the `lossstack` section (the loss and storage items, the energy and plant values LossStack set) when WattOdds has not yet saved its own; the `windnudge` or `solarnudge` section (sensitivity, wind climate, rating, air density and shear, as the Nudge measured them). New upstream results are offered with **Apply**, never applied silently.
+- **Reads:** the `lossstack` section (the loss and storage items, the energy and plant values LossStack set, and the terms of its uncertainty files) when WattOdds has not yet saved its own; the `windnudge` or `solarnudge` section (sensitivity, wind climate, rating, air density and shear, as the Nudge measured them). New upstream results are offered with **Apply**, never applied silently.
 - **Writes:** its own `wattodds` section: the project and a year-1 summary, 800 ms after the last change.
 - **Add to suite** (in the Projects panel) turns the project in front of you into a suite project, keeping its current state. New project, examples and opening a saved project leave the suite project.
 
