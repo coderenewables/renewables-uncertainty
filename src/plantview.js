@@ -598,7 +598,7 @@
           ${state.energy.p50Mode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.p50', label: hyb ? 'Wind P50 before shared grid losses' : 'Net P50 at the POI', unit: 'GWh/yr', step: 0.1 })}</div>` : ''}
           <p class="computed">P50 in use: <b data-live="p50|${k}">${fx(C().en.p50, 1)} GWh/yr</b></p>
           ${segField({ path: 'energy.sensMode', label: 'Wind-speed-to-energy sensitivity', options: [['computed', 'From the power curve'], ['entered', 'From my report']] })}
-          ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}` };
+          ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}${factorNote()}` };
       }
       case 'w.elec': return { sum: `losses ${fx((1 - C().en.eff) * 100, 1)} % across the plant`, body: `<div data-live="losstotal|">${lossTotal()}</div>` };
       case 'grid': return hyb ? { sum: `${fx(result.model.ctx.gridMW, 0)} MW connection`, body: `<div class="grid2">${numField({ path: 'hybrid.gridMW', label: 'Export capacity at the point of interconnection', unit: 'MW', step: 1, min: 0, hint: '0 means the combined capacity.' })}</div><p class="computed" data-live="conn|">${connText()}</p>` }

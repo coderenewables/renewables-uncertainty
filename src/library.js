@@ -1135,6 +1135,18 @@ const Library = (() => {
   const isFile = st => !!(st && st.evidence && st.evidence.src === UNC_SRC);
   const sameEv = (a, b) => a.evidence.mode === b.evidence.mode && a.evidence.by === b.evidence.by && (a.evidence.applied || {}).v === (b.evidence.applied || {}).v;
   const inUse = st => st.mode === st.evidence.mode && (st.mode === 'none' || (st.entered || {}).v === (st.evidence.applied || {}).v);
+  /* The speed-to-energy factor another tool worked out, `from` { value, tool, stage, version }. EnergyWakeCalc's is for the
+     whole plant and is kept when WindNudge's, for one turbine without wakes, comes later. A factor changed by hand
+     stays until the tool's own value changes. Returns whether it was taken. */
+  const plantFactor = state => !!(state.uncertainty && state.uncertainty.sensitivity);
+  function applyFactor(state, from) {
+    const v = from && from.value, cur = state.energy.sensFrom;
+    if (typeof v !== 'number' || !(v >= 0.1 && v <= 5)) return false;
+    if (from.tool === 'WindNudge' && plantFactor(state)) return false;
+    if (cur && cur.tool === from.tool && cur.value === v) return false;
+    Object.assign(state.energy, { sensMode: 'entered', sens: v, sensFrom: { value: v, tool: from.tool, stage: from.stage, version: from.version } });
+    return true;
+  }
   function applyUncertainty(state, p) {
     const had = state.uncertainty, inc = p.uncertainty && p.uncertainty.schema ? p.uncertainty : null;
     if (!had && !inc) return [];
@@ -1154,11 +1166,14 @@ const Library = (() => {
     }
     state.devices.filter(d => d.type === 'mast').forEach((d, i) => take(d.items, mastDefs, i === 0 ? mastItems : null));
     const was = had && had.sensitivity;
-    if (!(inc && inc.sensitivity) && was && state.energy.sensMode === 'entered' && state.energy.sens === was.value) state.energy.sensMode = 'computed';
+    if (!(inc && inc.sensitivity) && was) {
+      if (state.energy.sensMode === 'entered' && state.energy.sens === was.value) state.energy.sensMode = 'computed';
+      if (!state.energy.sensFrom || state.energy.sensFrom.tool === was.tool) delete state.energy.sensFrom;
+    }
     if (inc) state.uncertainty = JSON.parse(JSON.stringify(inc)); else delete state.uncertainty;
     return left.map(d => d.name || 'Mast');
   }
 
-  return { SOURCES, STAGES, CHAINS, COMPONENT_OF_STAGE, LOSS_GROUPS, GROUPS, ITEMS, ITEM_BY_ID, itemState, newDevice, applyUncertainty, blankProject, exampleProject, solarExampleProject, hybridExampleProject, bessExampleProject, normalise, items: ITEMS };
+  return { SOURCES, STAGES, CHAINS, COMPONENT_OF_STAGE, LOSS_GROUPS, GROUPS, ITEMS, ITEM_BY_ID, itemState, newDevice, applyUncertainty, applyFactor, blankProject, exampleProject, solarExampleProject, hybridExampleProject, bessExampleProject, normalise, items: ITEMS };
 })();
 if (typeof module !== 'undefined') module.exports = Library;

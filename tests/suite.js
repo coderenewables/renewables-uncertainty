@@ -168,6 +168,21 @@ function lossProject(gross) {
       const p = await mine(x => !x.uncertainty);
       assert.strictEqual(p.energy.sensMode, 'computed'); assert.strictEqual(p.items.mcp.mode, 'calc'); assert.ok(!p.items.mcp.evidence);
     });
+    await check('WindNudge\'s factor does not replace the whole plant\'s, and takes over when that goes', async () => {
+      await send(unc); await apply(); await mine(x => x.uncertainty);
+      await ls2.evaluate(v => CRSuite.write('windnudge', v), { export: { tool: 'WindNudge', speed_to_aep_ratio: 1.7, base: { hub_speed_ms: 6.6 }, site: {}, turbine: {} } });
+      await wo.waitForFunction(() => /WindNudge has new results/.test((document.querySelector('.crs-notice') || {}).textContent || ''), null, { timeout: 8000 });
+      await wo.click('.crs-notice button.crs-btn.primary');
+      let p = await mine(x => x.climate.meanWs === 6.6);
+      assert.strictEqual(p.energy.sens, 1.45); assert.strictEqual(p.energy.sensFrom.tool, 'EnergyWakeCalc');
+      await wo.click('.stage-btn[data-stage="conversion"]');
+      assert.ok(/From EnergyWakeCalc 1\.0\.0: the whole plant, after wakes/.test(await wo.$eval('#factorFrom', e => e.textContent)));
+      if (process.argv[4]) await wo.screenshot({ path: path.join(process.argv[4], 'factor.png') });
+      await send(LS.sanitize(W, Object.assign({}, unc, { uncertainty: [] }))); await apply();
+      p = await mine(x => !x.uncertainty);
+      assert.strictEqual(p.energy.sens, 1.7); assert.strictEqual(p.energy.sensFrom.tool, 'WindNudge');
+      assert.ok(/one turbine, without wakes/.test(await wo.$eval('#factorFrom', e => e.textContent)));
+    });
     await ls2.close();
 
     await check('no page errors', async () => {

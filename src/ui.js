@@ -272,6 +272,14 @@
     const how = { measured: 'Measured', calculated: 'Calculated', documented: 'From a document', analyst: 'Entered by the analyst', assumed: 'Assumed, not specific to this site' }[e.basis] || 'Given';
     return `${how}, ${from}: ${String(e.method || '').replace(/_/g, ' ')}${e.masts > 1 ? `, average of ${e.masts} masts` : ''}${s === 'edited' ? ` (changed since: the file says ${e.applied.v} %)` : ''}.`;
   }
+  /* where the speed-to-energy factor came from, under its field */
+  function factorNote() {
+    const f = state.energy.sensMode === 'entered' && state.energy.sensFrom;
+    if (!f || !f.tool) return '';
+    const what = f.stage === 'one_turbine' ? 'one turbine, without wakes' : f.stage === 'gross' ? 'the whole plant, before wakes and losses' : 'the whole plant, after wakes and the time-series losses';
+    const changed = state.energy.sens !== f.value ? ` Changed since: the file says ${fx(f.value, 2)}.` : '';
+    return `<p class="note" id="factorFrom">From ${esc([f.tool, f.version].filter(Boolean).join(' '))}: ${what}.${changed}</p>`;
+  }
   function itemCard(def, path, key) {
     const st = getPath(state, path) || Lb.itemState(def);
     if (!getPath(state, path)) setPath(state, path, st);
@@ -584,7 +592,7 @@
       <section class="panel"><header><h3>Wind-speed-to-energy sensitivity</h3><span class="computed">S = <b data-live="sens|">${fx(C().en.S, 2)}</b></span></header>
         <p>A 1 % change in wind speed changes energy by about S %. The tool finds S by nudging the mean wind speed up and down by 1 % through your power curve and Weibull distribution. Low-wind sites typically sit near 2, high-wind sites near 1.5, because output flattens at rated power.</p>
         ${segField({ path: 'energy.sensMode', label: 'Sensitivity factor', options: [['computed', 'Calculate from the power curve'], ['entered', 'Enter from my report']] })}
-        ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}
+        ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}${factorNote()}
         <p class="formula">S = (ΔE/E) ÷ (ΔU/U). The Monte Carlo uses the full non-linear response, not just S.</p></section>
       ${cardsFor('conversion')}</div>${stageNav('conversion')}`;
   }
@@ -1519,7 +1527,7 @@
       () => CRSuite.notice('This change could not be saved to the project.'));
   }
   // lossstack: the WattOdds project LossStack built. Loss and storage items come across, energy and plant, and what its uncertainty files gave.
-  function applyLossStack(section) {
+  function applyLossStack(section, project) {
     const p = section.value && section.value.wattoddsProject;
     if (!p || typeof p !== 'object') return;
     Object.keys(p.items || {}).forEach(id => {
@@ -1529,13 +1537,25 @@
     });
     const left = Lb.applyUncertainty(state, p);
     if (left.length) CRSuite.notice(`The uncertainty files are averages over the masts, so one mast carries them. Removed: ${left.join(', ')}.`);
-    if (p.energy && typeof p.energy === 'object') Object.assign(state.energy, p.energy);
+    if (p.energy && typeof p.energy === 'object') {
+      const { sensMode, sens, sensFrom, ...energy } = p.energy;
+      Object.assign(state.energy, energy);
+      const farm = p.uncertainty && p.uncertainty.sensitivity, nudge = nudgeFactor(project);
+      // WindNudge's own section is newer than the copy LossStack may hold
+      if (farm) Lb.applyFactor(state, farm);
+      else if (nudge) { if (suiteApplied.windnudge) Lb.applyFactor(state, nudge); }
+      else if (sensFrom) Lb.applyFactor(state, sensFrom);
+    }
     if (p.pv && typeof p.pv === 'object') state.pv = Object.assign(state.pv || {}, p.pv);
     if (p.plant && p.plant.nTurbines) {
       state.plant.nTurbines = p.plant.nTurbines;
       if (p.plant.ratedMW) state.plant.ratedMW = p.plant.ratedMW;
     }
     suiteApplied.lossstack = section.rev;
+  }
+  function nudgeFactor(project) {
+    const x = (((project || {}).sections || {}).windnudge || {}).value, v = x && x.export && x.export.speed_to_aep_ratio;
+    return typeof v === 'number' && v > 0 ? { value: v, tool: 'WindNudge', stage: 'one_turbine' } : null;
   }
   // windnudge / solarnudge: the sensitivity, wind climate, rating, air density and shear that the Nudge measured.
   function applyNudge(section, tool) {
@@ -1545,8 +1565,7 @@
     const set = (obj, key, v) => { if (v !== null) obj[key] = v; };
     if (tool === 'windnudge') {
       const site = x.site || {}, tur = x.turbine || {}, base = x.base || {};
-      const sens = num(x.speed_to_aep_ratio);
-      if (sens !== null && sens > 0) { state.energy.sensMode = 'entered'; state.energy.sens = sens; }
+      Lb.applyFactor(state, { value: num(x.speed_to_aep_ratio), tool: 'WindNudge', stage: 'one_turbine' });
       set(state.climate, 'meanWs', num(base.hub_speed_ms));
       set(state.plant, 'hubH', num(site.hub_height_m));
       const rated = num(tur.rated_kw);
@@ -1579,7 +1598,7 @@
     } else {
       state = Lb.blankProject(p.tech);
       const ls = p.sections && p.sections.lossstack;
-      if (ls) applyLossStack(ls);
+      if (ls) applyLossStack(ls, p);
       const nk = SUITE_NUDGE[p.tech], nu = nk && p.sections && p.sections[nk];
       if (nu) applyNudge(nu, nk);
     }
@@ -1605,7 +1624,7 @@
       if (!p || p.id !== id || !suiteProj) return;
       const sec = p.sections && p.sections[name];
       if (!sec) return;
-      if (name === 'lossstack') applyLossStack(sec); else applyNudge(sec, name);
+      if (name === 'lossstack') applyLossStack(sec, p); else applyNudge(sec, name);
       suiteProj = p;
       touch(); recompute(); renderStage(); updateChrome();
     }).catch(() => CRSuite.notice('Could not read the project. Try again.'));

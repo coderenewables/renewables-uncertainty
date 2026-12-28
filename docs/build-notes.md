@@ -181,3 +181,4 @@ LossStack checks and merges the files; WattOdds only reads the result (`project.
 - `Library.applyUncertainty` takes the terms into a shared project. A hand change is kept unless the file's own value changed. When the files go, their terms go back to the starting values.
 - File terms are averages over the masts, so one mast carries them. More masts would average them a second time.
 - P-values change only through the values themselves. The evidence tier never enters the calculation.
+- `Library.applyFactor` is the only place a tool's speed-to-energy factor is taken; `energy.sensFrom` holds its source. In the suite, WindNudge's own section is read before the copy LossStack may carry, which can be older.

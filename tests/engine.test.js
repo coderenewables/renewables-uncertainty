@@ -344,6 +344,21 @@ t('shared project: file terms come in, hand changes stay, and terms go when the 
   assert.deepStrictEqual(s.items.mcp, L.itemState(L.ITEM_BY_ID.mcp)); assert.strictEqual(s.items.vert_model.entered.v, 2.2);
   assert.ok(!s.uncertainty && !s.items.vert_model.evidence); assert.strictEqual(s.energy.sensMode, 'computed');
 });
+t('the whole plant\'s speed-to-energy factor wins over WindNudge\'s, in any order', () => {
+  const nudge = v => ({ value: v, tool: 'WindNudge', stage: 'one_turbine' }), farm = v => ({ value: v, tool: 'EnergyWakeCalc', stage: 'net_after_time_series', version: '1.1.0' });
+  const s = L.blankProject(); Object.assign(s.energy, { p50Mode: 'entered', p50: 100 });
+  const S = () => E.evaluate(s, L).en, notes = () => E.sanity(s, E.evaluate(s, L)).map(c => c.id);
+  assert.ok(L.applyFactor(s, nudge(1.7))); assert.strictEqual(S().S, 1.7); assert.ok(notes().includes('sensnudge') && !notes().includes('sens'));
+  s.uncertainty = { schema: 'x', sensitivity: farm(1.8) };
+  assert.ok(L.applyFactor(s, farm(1.8))); assert.strictEqual(S().S, 1.8); assert.strictEqual(S().sFrom.tool, 'EnergyWakeCalc'); assert.ok(!notes().includes('sensnudge'));
+  assert.ok(!L.applyFactor(s, nudge(1.75))); assert.strictEqual(S().S, 1.8, 'a later WindNudge does not replace it');
+  s.energy.sens = 2; assert.ok(!L.applyFactor(s, farm(1.8))); assert.strictEqual(S().S, 2, 'a hand change stays'); assert.strictEqual(S().sFrom, null);
+  assert.ok(L.applyFactor(s, farm(1.9))); assert.strictEqual(S().S, 1.9, 'until the file changes');
+  s.uncertainty.sensitivity = farm(1.9); L.applyUncertainty(s, { items: {} });
+  assert.strictEqual(s.energy.sensMode, 'computed'); assert.ok(!s.energy.sensFrom); assert.ok(L.applyFactor(s, nudge(1.75)), 'WindNudge again once the plant\'s is gone');
+  [0, 9, NaN, '1.5', null].forEach(v => assert.ok(!L.applyFactor(s, nudge(v))));
+  assert.strictEqual(L.normalise(JSON.parse(JSON.stringify(s))).energy.sensFrom.value, 1.75, 'kept in a saved project');
+});
 t('shared project: averaged mast terms are carried by one mast', () => {
   const s = L.blankProject(); s.devices.push(L.newDevice('mast', { name: 'Mast 2' }), L.newDevice('lidar'));
   assert.deepStrictEqual(L.applyUncertainty(s, uProject()), ['Mast 2']);
