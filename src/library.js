@@ -114,6 +114,9 @@ const Library = (() => {
   const mcp = (sA, r, nR, nT) => sA * Math.sqrt((r * r) / Math.max(1, nR) + (1 - r * r) / Math.max(0.25, nT));
   const frac = (L, f) => ({ L, s: L * f });
 
+  /* turbine to nearest measurement, and what it does to the flow model error */
+  const DISTANCES = [['2', 'Within 2 km'], ['5', '2–5 km'], ['10', '5–10 km'], ['20', 'Over 10 km']];
+  const distanceFactor = d => ({ '2': 1.0, '5': 1.25, '10': 1.5, '20': 2.0 }[String(d)] || 1.25);
   const ITEMS = [
     /* ---------------- Measurement: mast ---------------- */
     {
@@ -379,14 +382,16 @@ const Library = (() => {
         fn: x => x.rmse / Math.sqrt(Math.max(1, Math.round(x.n))), note: 'σ = RMSE ÷ √N (needs two or more locations)' },
       desc: { fields: [
           { key: 'model', label: 'Flow model', type: 'select', def: 'linear', options: [['linear', 'Linear (e.g. WAsP)'], ['cfd', 'CFD (RANS or LES)'], ['meso', 'Mesoscale-coupled']] },
-          { key: 'dist', label: 'Typical distance from a turbine to its nearest measurement', type: 'select', def: '5', options: [['2', 'Within 2 km'], ['5', '2–5 km'], ['10', '5–10 km'], ['20', 'Over 10 km']] } ],
+          { key: 'dist', label: 'Typical distance from a turbine to its nearest measurement', type: 'select', def: '5', options: DISTANCES } ],
         options: [{ label: 'Estimate from terrain, flow model, distance and number of measurement locations', v: (ctx, f) => {
           const base = { flat: 1.5, simple: 2.0, moderate: 4.0, complex: 7.0, vcomplex: 10.0 }[ctx.terrain] || 4.0;
           const hard = ['moderate', 'complex', 'vcomplex'].includes(ctx.terrain);
           const mf = f.model === 'cfd' ? (hard ? 0.85 : 1.0) : f.model === 'meso' ? (hard ? 0.9 : 1.0) : (hard ? 1.2 : 1.0);
-          const df = { '2': 1.0, '5': 1.25, '10': 1.5, '20': 2.0 }[String(f.dist)] || 1.25;
+          const df = distanceFactor(f.dist);
           const nf = 1 / Math.sqrt(1 + 0.5 * (Math.min(4, ctx.nMeasLocations) - 1));
           return base * mf * df * nf; } }] },
+      // WindWhisper's number is for turbines within 2 km of a mast; the distance is applied here
+      atDistance: { method: 'complexity_and_masts', options: [['', 'Not confirmed yet (2–5 km used)'], ...DISTANCES], factor: d => distanceFactor(d) },
       def: { v: 4.0 },
       src: ['aws', 'judge'],
       info: { what: 'The flow model predicts how wind speed changes from the measurement to each turbine. How well it does that depends on the terrain and the model.', drives: 'Terrain complexity, flow model type, distance to the nearest measurement, number of measurements.', reduce: 'Add measurement locations near the turbines that are hardest to model, and use CFD in moderate or complex terrain.', values: 'The AWS Truepower compilation gives about 2 % in simple terrain, 3–6 % typically and 10 % or more in complex terrain. The adjustments for model, distance and number of masts are framework judgement.' },
@@ -1152,7 +1157,11 @@ const Library = (() => {
     if (!had && !inc) return [];
     const take = (into, defs, from) => defs.forEach(d => {
       const cur = into[d.id], next = isFile((from || {})[d.id]) ? from[d.id] : null;
-      if (next) { if (!(isFile(cur) && !inUse(cur) && sameEv(cur, next))) into[d.id] = Object.assign(itemState(d), JSON.parse(JSON.stringify(next))); }
+      if (next) { if (!(isFile(cur) && !inUse(cur) && sameEv(cur, next))) {
+        const dist = d.atDistance && cur && cur.inputs && cur.inputs.fileDist; // the analyst's, not the file's
+        into[d.id] = Object.assign(itemState(d), JSON.parse(JSON.stringify(next)));
+        if (dist) into[d.id].inputs = Object.assign({}, into[d.id].inputs, { fileDist: dist });
+      } }
       else if (isFile(cur)) { if (inUse(cur)) into[d.id] = itemState(d); else delete cur.evidence; }
     });
     take(state.items, ITEMS.filter(d => !d.device && d.domain !== 'loss' && d.domain !== 'bess'), p.items);

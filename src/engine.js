@@ -220,6 +220,12 @@ const Engine = (() => {
       if (mode === 'none') out.coveredBy = st.evidence.by;
       else if (st.evidence.basis === 'assumed') out.tier = 'generic';
     }
+    /* A file's flow model error leaves the distance to the masts to us. */
+    if (def.atDistance && mode === 'entered' && ev !== 'none' && ev !== 'dormant' && st.evidence.method === def.atDistance.method) {
+      const d = inputs.fileDist || '', base = out.sigma, factor = def.atDistance.factor(d);
+      out.sigma = base * factor;
+      out.distance = { base, factor, confirmed: !!d };
+    }
     return out;
   }
   /* ---------- uncertainty files (coderenewables.uncertainty/1), merged by LossStack ---------- */
@@ -815,6 +821,7 @@ const Engine = (() => {
       if (c.connFrac < 0.5) add('note', 'conn', `The connection is ${(c.connFrac * 100).toFixed(0)} % of combined capacity. Curtailment at the export limit is large and depends on the hourly shape: confirm it with a time-series simulation.`, 'grid');
     } else if (r.tech === 'solar') solarChecks(r, '');
     else windChecks(r, '');
+    if (r.model.items.some(i => i.distance && !i.distance.confirmed)) add('note', 'distance', 'The flow model error uses 2–5 km from the turbines to the nearest mast. Confirm the distance under Flow model suitability.', 'w.horiz');
     const open = r.model.items.filter(i => i.unsupported).length;
     if (open) add('note', 'unsupported', `${open} item${open === 1 ? ' is' : 's are'} still at the starting value, with no evidence. The full report lists them for the analyst to accept.`);
     return out;
