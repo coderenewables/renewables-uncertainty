@@ -163,6 +163,23 @@ function lossProject(gross) {
       assert.ok(/No evidence yet/.test(await wo.$eval('#it-ws_dist', e => e.textContent)));
       if (process.argv[4]) await wo.screenshot({ path: path.join(process.argv[4], 'historical.png'), fullPage: true });
     });
+    await check('WindWhisper\'s flow model error takes the distance the analyst chooses, and keeps it', async () => {
+      const files = v => { const s = JSON.parse(JSON.stringify(unc)), f = s.uncertainty.find(x => JSON.stringify(x).includes('leave_one_mast_out_rms'));
+        const t = (f.terms || f.data.terms).find(x => x.id === 'horiz_approp'); t.value = v; t.basis = 'assumed'; t.method = 'complexity_and_masts'; return LS.sanitize(W, s); };
+      await send(files(4.8)); await apply(); await mine(x => x.items.horiz_approp.entered.v === 4.8);
+      await wo.click('.stage-btn[data-stage="results"]');
+      assert.ok(/Flow model suitability[^]*distance to the masts not confirmed/.test(await wo.$eval('#openItems', e => e.textContent)));
+      await wo.click('.stage-btn[data-stage="horizontal"]');
+      { const t = await wo.$eval('#distFactor', e => e.textContent); assert.ok(/4\.8 % .{1,3} 1\.25 for distance = 6\.0 %/.test(t), t); }
+      await wo.selectOption('[data-path$="horiz_approp.inputs.fileDist"]', '10');
+      await wo.waitForFunction(() => /4\.8 % .{1,3} 1\.50 for distance = 7\.2 %/.test(document.querySelector('#distFactor').textContent));
+      if (process.argv[4]) await (await wo.$('#it-horiz_approp')).screenshot({ path: path.join(process.argv[4], 'distance.png') });
+      await wo.click('.stage-btn[data-stage="results"]');
+      assert.ok(!/not confirmed/.test(await wo.$eval('#openItems', e => e.textContent)));
+      await send(files(3.9)); await apply();
+      const p = await mine(x => x.items.horiz_approp.entered.v === 3.9);
+      assert.strictEqual(p.items.horiz_approp.inputs.fileDist, '10');
+    });
     await check('terms go back to the starting values when LossStack drops the files', async () => {
       await send(LS.sanitize(W, Object.assign({}, unc, { uncertainty: [] }))); await apply();
       const p = await mine(x => !x.uncertainty);

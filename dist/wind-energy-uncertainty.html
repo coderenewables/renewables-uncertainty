@@ -941,6 +941,12 @@ const Engine = (() => {
       if (mode === 'none') out.coveredBy = st.evidence.by;
       else if (st.evidence.basis === 'assumed') out.tier = 'generic';
     }
+    /* A file's flow model error leaves the distance to the masts to us. */
+    if (def.atDistance && mode === 'entered' && ev !== 'none' && ev !== 'dormant' && st.evidence.method === def.atDistance.method) {
+      const d = inputs.fileDist || '', base = out.sigma, factor = def.atDistance.factor(d);
+      out.sigma = base * factor;
+      out.distance = { base, factor, confirmed: !!d };
+    }
     return out;
   }
   /* ---------- uncertainty files (coderenewables.uncertainty/1), merged by LossStack ---------- */
@@ -1536,6 +1542,7 @@ const Engine = (() => {
       if (c.connFrac < 0.5) add('note', 'conn', `The connection is ${(c.connFrac * 100).toFixed(0)} % of combined capacity. Curtailment at the export limit is large and depends on the hourly shape: confirm it with a time-series simulation.`, 'grid');
     } else if (r.tech === 'solar') solarChecks(r, '');
     else windChecks(r, '');
+    if (r.model.items.some(i => i.distance && !i.distance.confirmed)) add('note', 'distance', 'The flow model error uses 2–5 km from the turbines to the nearest mast. Confirm the distance under Flow model suitability.', 'w.horiz');
     const open = r.model.items.filter(i => i.unsupported).length;
     if (open) add('note', 'unsupported', `${open} item${open === 1 ? ' is' : 's are'} still at the starting value, with no evidence. The full report lists them for the analyst to accept.`);
     return out;
@@ -1663,6 +1670,9 @@ const Library = (() => {
   const mcp = (sA, r, nR, nT) => sA * Math.sqrt((r * r) / Math.max(1, nR) + (1 - r * r) / Math.max(0.25, nT));
   const frac = (L, f) => ({ L, s: L * f });
 
+  /* turbine to nearest measurement, and what it does to the flow model error */
+  const DISTANCES = [['2', 'Within 2 km'], ['5', '2–5 km'], ['10', '5–10 km'], ['20', 'Over 10 km']];
+  const distanceFactor = d => ({ '2': 1.0, '5': 1.25, '10': 1.5, '20': 2.0 }[String(d)] || 1.25);
   const ITEMS = [
     /* ---------------- Measurement: mast ---------------- */
     {
@@ -1928,14 +1938,16 @@ const Library = (() => {
         fn: x => x.rmse / Math.sqrt(Math.max(1, Math.round(x.n))), note: 'σ = RMSE ÷ √N (needs two or more locations)' },
       desc: { fields: [
           { key: 'model', label: 'Flow model', type: 'select', def: 'linear', options: [['linear', 'Linear (e.g. WAsP)'], ['cfd', 'CFD (RANS or LES)'], ['meso', 'Mesoscale-coupled']] },
-          { key: 'dist', label: 'Typical distance from a turbine to its nearest measurement', type: 'select', def: '5', options: [['2', 'Within 2 km'], ['5', '2–5 km'], ['10', '5–10 km'], ['20', 'Over 10 km']] } ],
+          { key: 'dist', label: 'Typical distance from a turbine to its nearest measurement', type: 'select', def: '5', options: DISTANCES } ],
         options: [{ label: 'Estimate from terrain, flow model, distance and number of measurement locations', v: (ctx, f) => {
           const base = { flat: 1.5, simple: 2.0, moderate: 4.0, complex: 7.0, vcomplex: 10.0 }[ctx.terrain] || 4.0;
           const hard = ['moderate', 'complex', 'vcomplex'].includes(ctx.terrain);
           const mf = f.model === 'cfd' ? (hard ? 0.85 : 1.0) : f.model === 'meso' ? (hard ? 0.9 : 1.0) : (hard ? 1.2 : 1.0);
-          const df = { '2': 1.0, '5': 1.25, '10': 1.5, '20': 2.0 }[String(f.dist)] || 1.25;
+          const df = distanceFactor(f.dist);
           const nf = 1 / Math.sqrt(1 + 0.5 * (Math.min(4, ctx.nMeasLocations) - 1));
           return base * mf * df * nf; } }] },
+      // WindWhisper's number is for turbines within 2 km of a mast; the distance is applied here
+      atDistance: { method: 'complexity_and_masts', options: [['', 'Not confirmed yet (2–5 km used)'], ...DISTANCES], factor: d => distanceFactor(d) },
       def: { v: 4.0 },
       src: ['aws', 'judge'],
       info: { what: 'The flow model predicts how wind speed changes from the measurement to each turbine. How well it does that depends on the terrain and the model.', drives: 'Terrain complexity, flow model type, distance to the nearest measurement, number of measurements.', reduce: 'Add measurement locations near the turbines that are hardest to model, and use CFD in moderate or complex terrain.', values: 'The AWS Truepower compilation gives about 2 % in simple terrain, 3–6 % typically and 10 % or more in complex terrain. The adjustments for model, distance and number of masts are framework judgement.' },
@@ -2701,7 +2713,11 @@ const Library = (() => {
     if (!had && !inc) return [];
     const take = (into, defs, from) => defs.forEach(d => {
       const cur = into[d.id], next = isFile((from || {})[d.id]) ? from[d.id] : null;
-      if (next) { if (!(isFile(cur) && !inUse(cur) && sameEv(cur, next))) into[d.id] = Object.assign(itemState(d), JSON.parse(JSON.stringify(next))); }
+      if (next) { if (!(isFile(cur) && !inUse(cur) && sameEv(cur, next))) {
+        const dist = d.atDistance && cur && cur.inputs && cur.inputs.fileDist; // the analyst's, not the file's
+        into[d.id] = Object.assign(itemState(d), JSON.parse(JSON.stringify(next)));
+        if (dist) into[d.id].inputs = Object.assign({}, into[d.id].inputs, { fileDist: dist });
+      } }
       else if (isFile(cur)) { if (inUse(cur)) into[d.id] = itemState(d); else delete cur.evidence; }
     });
     take(state.items, ITEMS.filter(d => !d.device && d.domain !== 'loss' && d.domain !== 'bess'), p.items);
@@ -4499,7 +4515,9 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
         body = `<div class="grid2">${numField({ path: `${path}.entered.L`, label: hz ? 'Rate' : def.id === 'bifacial' ? 'Loss (negative for a gain)' : 'Loss', unit: hz ? '%/yr' : '%', step: hz ? 0.05 : 0.1 })}${numField({ path: `${path}.entered.s`, label: hz ? 'Uncertainty of the rate (σ)' : 'Uncertainty of the loss (σ)', unit: hz ? '%/yr' : 'pts', step: 0.05 })}${def.hasIav ? numField({ path: `${path}.entered.iav`, label: 'Year-to-year variability', unit: 'pts', step: 0.05 }) : ''}</div>`;
       } else {
         const lab = (def.entered && def.entered.label) || (def.domain === 'ws' ? 'Standard uncertainty (σ) as a share of wind speed' : def.domain === 'res' ? 'Standard uncertainty (σ) as a share of irradiation' : 'Standard uncertainty (σ) as a share of energy');
-        body = `<div class="grid2">${numField({ path: `${path}.entered.v`, label: lab, unit: '%', step: 0.05 })}</div><p class="formula">Enter one standard deviation (k = 1). Divide a 95 % (k = 2) figure by 2.</p>`;
+        const dist = it && it.distance;
+        if (dist) body = `<div class="grid2">${numField({ path: `${path}.entered.v`, label: 'Flow model error (σ) within 2 km of a mast', unit: '%', step: 0.05 })}${selField({ path: `${path}.inputs.fileDist`, label: 'Typical distance from a turbine to its nearest mast', options: def.atDistance.options })}</div><p class="formula" id="distFactor">${fx(dist.base, 1)} % × ${fx(dist.factor, 2)} for distance = ${fx(it.sigma, 1)} %</p>`;
+        else body = `<div class="grid2">${numField({ path: `${path}.entered.v`, label: lab, unit: '%', step: 0.05 })}</div><p class="formula">Enter one standard deviation (k = 1). Divide a 95 % (k = 2) figure by 2.</p>`;
       }
     } else if (mode === 'default') {
       body = `<p class="computed">Generic value: <b data-live="v|${key}">${vt.v}</b>. ${esc(def.info && def.info.values || '')}</p>`;
@@ -5224,14 +5242,14 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
   }
   /* The items nobody has given evidence for. A P90 may go out with them if the analyst accepts them by name. */
   function openItems() {
-    const list = result.model.items.filter(i => i.unsupported);
+    const list = result.model.items.filter(i => i.unsupported || (i.distance && !i.distance.confirmed));
     if (!list.length) return '';
     const share = {}; result.contrib.forEach(c => { share[c.key] = c.share; });
     const why = {}; ((state.uncertainty || {}).not_estimated || []).forEach(g => { if (g && typeof g.reason === 'string') why[g.id] = g.reason.replace(/_/g, ' '); });
-    const rows = list.slice().sort((a, b) => (share[b.key] || 0) - (share[a.key] || 0)).map(i => `<tr><td class="txt">${esc(i.name)}</td><td>${i.domain === 'loss' ? `${fx(i.L, 1)} % ± ${fx(i.sigma, 2)}` : `${fx(i.sigma, 2)} %`}</td><td>${share[i.key] ? fx(share[i.key] * 100, 1) + ' %' : '–'}</td><td class="txt">${esc(why[i.id] || '')}</td></tr>`).join('');
+    const rows = list.slice().sort((a, b) => (share[b.key] || 0) - (share[a.key] || 0)).map(i => `<tr><td class="txt">${esc(i.name)}</td><td>${i.domain === 'loss' ? `${fx(i.L, 1)} % ± ${fx(i.sigma, 2)}` : `${fx(i.sigma, 2)} %`}</td><td>${share[i.key] ? fx(share[i.key] * 100, 1) + ' %' : '–'}</td><td class="txt">${esc(i.distance ? 'distance to the masts not confirmed' : why[i.id] || '')}</td></tr>`).join('');
     const total = list.reduce((s, i) => s + (share[i.key] || 0), 0);
-    return `<section class="panel" id="openItems"><header><h3>Items without evidence</h3><span class="computed">${list.length} items, ${fx(total * 100, 0)} % of the variance</span></header>
-      <p>These are still at WattOdds' starting values. The P-values above include them.</p>
+    return `<section class="panel" id="openItems"><header><h3>Items to accept</h3><span class="computed">${list.length} items, ${fx(total * 100, 0)} % of the variance</span></header>
+      <p>These have no evidence and are still at WattOdds' starting values, or need confirming. The P-values above include them.</p>
       <div class="tblwrap"><table class="t"><thead><tr><th>Item</th><th>Value used</th><th>Share (${hzLabel()})</th><th>Why no estimate</th></tr></thead><tbody>${rows}</tbody></table></div>
       <p>Accepted by the analyst: ______________________ &nbsp; Date: ______________</p></section>`;
   }
@@ -6996,8 +7014,8 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
       ['σ total (%)', ...Ns.map(N => +r.H[N].sigma.toFixed(3))],
       [], ['Evidence mix (' + hzLabel() + ', share of variance)'], ...TIER_ORDER.map(t => [TIER[t].label, +(r.mix[t] * 100).toFixed(1)]),
     ];
-    const openList = r.model.items.filter(i => i.unsupported);
-    if (openList.length) sum.push([], ['Items without evidence, at WattOdds\' starting values'], ...openList.map(i => [i.name, +i.sigma.toFixed(3)]), ['Accepted by the analyst (name, date)', '']);
+    const openList = r.model.items.filter(i => i.unsupported || (i.distance && !i.distance.confirmed));
+    if (openList.length) sum.push([], ['Items without evidence, or to confirm'], ...openList.map(i => [i.name, +i.sigma.toFixed(3)]), ['Accepted by the analyst (name, date)', '']);
     if (mc) { sum.push([], ['Monte Carlo P90 (GWh/yr)', ...Ns.map(N => mc[N] ? +mc[N].pv.P90.toFixed(3) : '')]); }
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(sum), 'Summary');
     const reg = [['Plant', 'Stage', 'Item', 'Device', 'Category', 'Subcategory', 'Basis', 'Evidence', 'Domain', 'Loss (%, or %/yr for degradation)', 'σ (%, pts for losses, %/yr for degradation)', 'Yearly variability (pts)', 'Energy σ ' + hzLabel() + ' (%)', 'Share of variance ' + hzLabel() + ' (%)', 'Sources', 'Evidence source']];

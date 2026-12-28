@@ -76,7 +76,9 @@ A project from LossStack can carry the uncertainty that gokaatru, WindWhisper an
 - each term is an entered value with its source shown on the card, and the speed-to-energy factor is the one from the energy calculation;
 - a term the file calls `assumed` counts as a generic default, not as a site value;
 - an item already inside another term adds nothing, and its card says which term covers it;
-- every item still at WattOdds' starting value, losses included, counts as generic and is listed in the full report under **Items without evidence**, with a line for the analyst to accept them. Picking another option or entering a value takes an item off the list. To accept the starting value as your own, enter it.
+- every item still at WattOdds' starting value, losses included, counts as generic and is listed in the full report under **Items to accept**, with a line for the analyst to accept them. Picking another option or entering a value takes an item off the list. To accept the starting value as your own, enter it.
+
+WindWhisper's flow model error is for turbines within 2 km of a mast. WattOdds multiplies it by the same distance factor its own estimate uses: 1.25 for 2–5 km, 1.5 for 5–10 km and 2 beyond. Choose the distance on the Flow model suitability card. Until you do, 2–5 km is used and the item stays on the list to accept.
 
 The speed-to-energy factor can come from EnergyWakeCalc (the whole plant, with wakes) or WindNudge (one turbine, no wakes). EnergyWakeCalc's is used whichever arrived last. The Wind to energy step names the source, and the checks say so when it is WindNudge's. A factor you change by hand stays until the tool's own value changes.
 

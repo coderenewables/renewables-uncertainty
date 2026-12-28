@@ -182,3 +182,4 @@ LossStack checks and merges the files; WattOdds only reads the result (`project.
 - File terms are averages over the masts, so one mast carries them. More masts would average them a second time.
 - P-values change only through the values themselves. The evidence tier never enters the calculation.
 - `Library.applyFactor` is the only place a tool's speed-to-energy factor is taken; `energy.sensFrom` holds its source. In the suite, WindNudge's own section is read before the copy LossStack may carry, which can be older.
+- An item with `atDistance` multiplies a file's value by the distance factor, only when the file's `method` is the one named there. The choice is `inputs.fileDist`; it stays when LossStack sends the file again.

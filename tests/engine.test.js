@@ -344,6 +344,28 @@ t('shared project: file terms come in, hand changes stay, and terms go when the 
   assert.deepStrictEqual(s.items.mcp, L.itemState(L.ITEM_BY_ID.mcp)); assert.strictEqual(s.items.vert_model.entered.v, 2.2);
   assert.ok(!s.uncertainty && !s.items.vert_model.evidence); assert.strictEqual(s.energy.sensMode, 'computed');
 });
+t('WindWhisper\'s flow model error takes the distance factor, and nothing else does', () => {
+  const p = uProject(); p.items.horiz_approp = uv(4.8, 'assumed'); p.items.horiz_approp.evidence.method = 'complexity_and_masts';
+  const at = d => { p.items.horiz_approp.inputs = d === undefined ? undefined : { fileDist: d }; return uRun(p); };
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} vs ${b}`);
+  let a = at(undefined); near(a.it('horiz_approp').sigma, 6); assert.ok(!a.it('horiz_approp').distance.confirmed);
+  assert.ok(E.sanity(L.normalise(p), a.r).some(c => c.id === 'distance'));
+  [['2', 4.8], ['5', 6], ['10', 7.2], ['20', 9.6]].forEach(([d, want]) => { a = at(d); near(a.it('horiz_approp').sigma, want); assert.ok(a.it('horiz_approp').distance.confirmed); });
+  assert.ok(!E.sanity(L.normalise(p), a.r).some(c => c.id === 'distance')); assert.strictEqual(a.it('horiz_approp').tier, 'generic');
+  p.items.horiz_approp.evidence.method = 'leave_one_mast_out_rms'; near(at('20').it('horiz_approp').sigma, 4.8);
+  delete p.items.horiz_approp.evidence; near(at('20').it('horiz_approp').sigma, 4.8);
+  // WattOdds' own estimate for the same case is the same number
+  const own = L.blankProject(); own.setup.terrain = 'moderate';
+  near(E.evaluate(own, L).model.items.find(i => i.id === 'horiz_approp').sigma, 6);
+});
+t('the distance chosen stays when the file comes again', () => {
+  const s = L.blankProject(), src = uProject(), ww = v => { const st = uv(v, 'assumed'); st.evidence.method = 'complexity_and_masts'; return st; };
+  src.items.horiz_approp = ww(4.8); L.applyUncertainty(s, src);
+  s.items.horiz_approp.inputs.fileDist = '10';
+  src.items.horiz_approp = ww(3.9); L.applyUncertainty(s, src);
+  assert.strictEqual(s.items.horiz_approp.entered.v, 3.9); assert.strictEqual(s.items.horiz_approp.inputs.fileDist, '10');
+  assert.strictEqual(L.normalise(JSON.parse(JSON.stringify(s))).items.horiz_approp.inputs.fileDist, '10');
+});
 t('the whole plant\'s speed-to-energy factor wins over WindNudge\'s, in any order', () => {
   const nudge = v => ({ value: v, tool: 'WindNudge', stage: 'one_turbine' }), farm = v => ({ value: v, tool: 'EnergyWakeCalc', stage: 'net_after_time_series', version: '1.1.0' });
   const s = L.blankProject(); Object.assign(s.energy, { p50Mode: 'entered', p50: 100 });

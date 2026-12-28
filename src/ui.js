@@ -313,7 +313,9 @@
         body = `<div class="grid2">${numField({ path: `${path}.entered.L`, label: hz ? 'Rate' : def.id === 'bifacial' ? 'Loss (negative for a gain)' : 'Loss', unit: hz ? '%/yr' : '%', step: hz ? 0.05 : 0.1 })}${numField({ path: `${path}.entered.s`, label: hz ? 'Uncertainty of the rate (σ)' : 'Uncertainty of the loss (σ)', unit: hz ? '%/yr' : 'pts', step: 0.05 })}${def.hasIav ? numField({ path: `${path}.entered.iav`, label: 'Year-to-year variability', unit: 'pts', step: 0.05 }) : ''}</div>`;
       } else {
         const lab = (def.entered && def.entered.label) || (def.domain === 'ws' ? 'Standard uncertainty (σ) as a share of wind speed' : def.domain === 'res' ? 'Standard uncertainty (σ) as a share of irradiation' : 'Standard uncertainty (σ) as a share of energy');
-        body = `<div class="grid2">${numField({ path: `${path}.entered.v`, label: lab, unit: '%', step: 0.05 })}</div><p class="formula">Enter one standard deviation (k = 1). Divide a 95 % (k = 2) figure by 2.</p>`;
+        const dist = it && it.distance;
+        if (dist) body = `<div class="grid2">${numField({ path: `${path}.entered.v`, label: 'Flow model error (σ) within 2 km of a mast', unit: '%', step: 0.05 })}${selField({ path: `${path}.inputs.fileDist`, label: 'Typical distance from a turbine to its nearest mast', options: def.atDistance.options })}</div><p class="formula" id="distFactor">${fx(dist.base, 1)} % × ${fx(dist.factor, 2)} for distance = ${fx(it.sigma, 1)} %</p>`;
+        else body = `<div class="grid2">${numField({ path: `${path}.entered.v`, label: lab, unit: '%', step: 0.05 })}</div><p class="formula">Enter one standard deviation (k = 1). Divide a 95 % (k = 2) figure by 2.</p>`;
       }
     } else if (mode === 'default') {
       body = `<p class="computed">Generic value: <b data-live="v|${key}">${vt.v}</b>. ${esc(def.info && def.info.values || '')}</p>`;
@@ -1038,14 +1040,14 @@
   }
   /* The items nobody has given evidence for. A P90 may go out with them if the analyst accepts them by name. */
   function openItems() {
-    const list = result.model.items.filter(i => i.unsupported);
+    const list = result.model.items.filter(i => i.unsupported || (i.distance && !i.distance.confirmed));
     if (!list.length) return '';
     const share = {}; result.contrib.forEach(c => { share[c.key] = c.share; });
     const why = {}; ((state.uncertainty || {}).not_estimated || []).forEach(g => { if (g && typeof g.reason === 'string') why[g.id] = g.reason.replace(/_/g, ' '); });
-    const rows = list.slice().sort((a, b) => (share[b.key] || 0) - (share[a.key] || 0)).map(i => `<tr><td class="txt">${esc(i.name)}</td><td>${i.domain === 'loss' ? `${fx(i.L, 1)} % ± ${fx(i.sigma, 2)}` : `${fx(i.sigma, 2)} %`}</td><td>${share[i.key] ? fx(share[i.key] * 100, 1) + ' %' : '–'}</td><td class="txt">${esc(why[i.id] || '')}</td></tr>`).join('');
+    const rows = list.slice().sort((a, b) => (share[b.key] || 0) - (share[a.key] || 0)).map(i => `<tr><td class="txt">${esc(i.name)}</td><td>${i.domain === 'loss' ? `${fx(i.L, 1)} % ± ${fx(i.sigma, 2)}` : `${fx(i.sigma, 2)} %`}</td><td>${share[i.key] ? fx(share[i.key] * 100, 1) + ' %' : '–'}</td><td class="txt">${esc(i.distance ? 'distance to the masts not confirmed' : why[i.id] || '')}</td></tr>`).join('');
     const total = list.reduce((s, i) => s + (share[i.key] || 0), 0);
-    return `<section class="panel" id="openItems"><header><h3>Items without evidence</h3><span class="computed">${list.length} items, ${fx(total * 100, 0)} % of the variance</span></header>
-      <p>These are still at WattOdds' starting values. The P-values above include them.</p>
+    return `<section class="panel" id="openItems"><header><h3>Items to accept</h3><span class="computed">${list.length} items, ${fx(total * 100, 0)} % of the variance</span></header>
+      <p>These have no evidence and are still at WattOdds' starting values, or need confirming. The P-values above include them.</p>
       <div class="tblwrap"><table class="t"><thead><tr><th>Item</th><th>Value used</th><th>Share (${hzLabel()})</th><th>Why no estimate</th></tr></thead><tbody>${rows}</tbody></table></div>
       <p>Accepted by the analyst: ______________________ &nbsp; Date: ______________</p></section>`;
   }
@@ -1424,8 +1426,8 @@
       ['σ total (%)', ...Ns.map(N => +r.H[N].sigma.toFixed(3))],
       [], ['Evidence mix (' + hzLabel() + ', share of variance)'], ...TIER_ORDER.map(t => [TIER[t].label, +(r.mix[t] * 100).toFixed(1)]),
     ];
-    const openList = r.model.items.filter(i => i.unsupported);
-    if (openList.length) sum.push([], ['Items without evidence, at WattOdds\' starting values'], ...openList.map(i => [i.name, +i.sigma.toFixed(3)]), ['Accepted by the analyst (name, date)', '']);
+    const openList = r.model.items.filter(i => i.unsupported || (i.distance && !i.distance.confirmed));
+    if (openList.length) sum.push([], ['Items without evidence, or to confirm'], ...openList.map(i => [i.name, +i.sigma.toFixed(3)]), ['Accepted by the analyst (name, date)', '']);
     if (mc) { sum.push([], ['Monte Carlo P90 (GWh/yr)', ...Ns.map(N => mc[N] ? +mc[N].pv.P90.toFixed(3) : '')]); }
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(sum), 'Summary');
     const reg = [['Plant', 'Stage', 'Item', 'Device', 'Category', 'Subcategory', 'Basis', 'Evidence', 'Domain', 'Loss (%, or %/yr for degradation)', 'σ (%, pts for losses, %/yr for degradation)', 'Yearly variability (pts)', 'Energy σ ' + hzLabel() + ' (%)', 'Share of variance ' + hzLabel() + ' (%)', 'Sources', 'Evidence source']];
