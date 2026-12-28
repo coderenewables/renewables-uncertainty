@@ -953,6 +953,11 @@ const Engine = (() => {
     if (e.mode === 'none') return 'current';
     return Math.abs(num(st.entered && st.entered.v, NaN) - num(e.applied && e.applied.v, NaN)) < 1e-9 ? 'current' : 'edited';
   }
+  /* where the speed-to-energy factor in use came from: null when it is calculated here or typed */
+  function factorFrom(pe) {
+    const f = pe && pe.sensFrom;
+    return f && typeof f === 'object' && pe.sensMode === 'entered' && num(pe.sens, NaN) === num(f.value, 0) ? f : null;
+  }
   /* Still at WattOdds' starting value: nobody has said anything about this item. */
   function atDefault(def, st, lib) {
     const mode = st && st.mode ? st.mode : def.defaultMode;
@@ -1046,7 +1051,7 @@ const Engine = (() => {
       tech: 'wind', grossGWh, grossTool, netComputed, eff, p50, p50Source: source,
       cf: ctx.capacityMW > 0 ? p50 * 1000 / (ctx.capacityMW * 8760) : 0,
       grossCf: ctx.capacityMW > 0 ? grossGWh * 1000 / (ctx.capacityMW * 8760) : 0,
-      S, sCalc, sSource: sEntered ? 'entered' : 'computed', table, linearTable: sEntered,
+      S, sCalc, sSource: sEntered ? 'entered' : 'computed', sFrom: sEntered ? factorFrom(pe) : null, table, linearTable: sEntered,
       rho: ctx.rho, curveKind: ctx.curve.kind, meanPowerMW: p1,
     };
   }
@@ -1496,6 +1501,7 @@ const Engine = (() => {
     const add = (level, id, text, part) => out.push({ level, id, text, part: part || null });
     const windChecks = (rr, pre) => {
       const en = rr.en, ctx = rr.model.ctx;
+      if (en.sFrom && en.sFrom.tool === 'WindNudge') add('note', pre + 'sensnudge', `The speed-to-energy factor (${en.S.toFixed(2)}) is WindNudge's, for one turbine without wakes. A whole plant's is usually a little higher, so P90 may be slightly too high. Use EnergyWakeCalc's factor for a final assessment.`, 'w.turbines');
       if (en.p50Source === 'entered' && en.sSource === 'computed' && ctx.meanWs === 7 && ctx.k === 2) add('warn', pre + 'sens', `The speed-to-energy factor (${en.S.toFixed(2)}) comes from the starting wind climate of 7.0 m/s and k 2.0, not from your site. Set the mean wind speed and k, or enter the factor from your energy calculation: P90 depends on it.`, 'w.turbines');
       if (en.grossCf > 0.65) add('warn', pre + 'grosscf', `Gross capacity factor is ${(en.grossCf * 100).toFixed(0)} %. Few sites exceed 60 %: check the gross energy, the turbine count and the rated power.`, 'w.turbines');
       else if (en.grossCf > 0 && en.grossCf < 0.15) add('warn', pre + 'grosscf', `Gross capacity factor is only ${(en.grossCf * 100).toFixed(0)} %. Check the mean wind speed, the gross energy and the rated power.`, 'w.turbines');
@@ -2678,6 +2684,18 @@ const Library = (() => {
   const isFile = st => !!(st && st.evidence && st.evidence.src === UNC_SRC);
   const sameEv = (a, b) => a.evidence.mode === b.evidence.mode && a.evidence.by === b.evidence.by && (a.evidence.applied || {}).v === (b.evidence.applied || {}).v;
   const inUse = st => st.mode === st.evidence.mode && (st.mode === 'none' || (st.entered || {}).v === (st.evidence.applied || {}).v);
+  /* The speed-to-energy factor another tool worked out, `from` { value, tool, stage, version }. EnergyWakeCalc's is for the
+     whole plant and is kept when WindNudge's, for one turbine without wakes, comes later. A factor changed by hand
+     stays until the tool's own value changes. Returns whether it was taken. */
+  const plantFactor = state => !!(state.uncertainty && state.uncertainty.sensitivity);
+  function applyFactor(state, from) {
+    const v = from && from.value, cur = state.energy.sensFrom;
+    if (typeof v !== 'number' || !(v >= 0.1 && v <= 5)) return false;
+    if (from.tool === 'WindNudge' && plantFactor(state)) return false;
+    if (cur && cur.tool === from.tool && cur.value === v) return false;
+    Object.assign(state.energy, { sensMode: 'entered', sens: v, sensFrom: { value: v, tool: from.tool, stage: from.stage, version: from.version } });
+    return true;
+  }
   function applyUncertainty(state, p) {
     const had = state.uncertainty, inc = p.uncertainty && p.uncertainty.schema ? p.uncertainty : null;
     if (!had && !inc) return [];
@@ -2697,12 +2715,15 @@ const Library = (() => {
     }
     state.devices.filter(d => d.type === 'mast').forEach((d, i) => take(d.items, mastDefs, i === 0 ? mastItems : null));
     const was = had && had.sensitivity;
-    if (!(inc && inc.sensitivity) && was && state.energy.sensMode === 'entered' && state.energy.sens === was.value) state.energy.sensMode = 'computed';
+    if (!(inc && inc.sensitivity) && was) {
+      if (state.energy.sensMode === 'entered' && state.energy.sens === was.value) state.energy.sensMode = 'computed';
+      if (!state.energy.sensFrom || state.energy.sensFrom.tool === was.tool) delete state.energy.sensFrom;
+    }
     if (inc) state.uncertainty = JSON.parse(JSON.stringify(inc)); else delete state.uncertainty;
     return left.map(d => d.name || 'Mast');
   }
 
-  return { SOURCES, STAGES, CHAINS, COMPONENT_OF_STAGE, LOSS_GROUPS, GROUPS, ITEMS, ITEM_BY_ID, itemState, newDevice, applyUncertainty, blankProject, exampleProject, solarExampleProject, hybridExampleProject, bessExampleProject, normalise, items: ITEMS };
+  return { SOURCES, STAGES, CHAINS, COMPONENT_OF_STAGE, LOSS_GROUPS, GROUPS, ITEMS, ITEM_BY_ID, itemState, newDevice, applyUncertainty, applyFactor, blankProject, exampleProject, solarExampleProject, hybridExampleProject, bessExampleProject, normalise, items: ITEMS };
 })();
 if (typeof module !== 'undefined') module.exports = Library;
 
@@ -4437,6 +4458,14 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
     const how = { measured: 'Measured', calculated: 'Calculated', documented: 'From a document', analyst: 'Entered by the analyst', assumed: 'Assumed, not specific to this site' }[e.basis] || 'Given';
     return `${how}, ${from}: ${String(e.method || '').replace(/_/g, ' ')}${e.masts > 1 ? `, average of ${e.masts} masts` : ''}${s === 'edited' ? ` (changed since: the file says ${e.applied.v} %)` : ''}.`;
   }
+  /* where the speed-to-energy factor came from, under its field */
+  function factorNote() {
+    const f = state.energy.sensMode === 'entered' && state.energy.sensFrom;
+    if (!f || !f.tool) return '';
+    const what = f.stage === 'one_turbine' ? 'one turbine, without wakes' : f.stage === 'gross' ? 'the whole plant, before wakes and losses' : 'the whole plant, after wakes and the time-series losses';
+    const changed = state.energy.sens !== f.value ? ` Changed since: the file says ${fx(f.value, 2)}.` : '';
+    return `<p class="note" id="factorFrom">From ${esc([f.tool, f.version].filter(Boolean).join(' '))}: ${what}.${changed}</p>`;
+  }
   function itemCard(def, path, key) {
     const st = getPath(state, path) || Lb.itemState(def);
     if (!getPath(state, path)) setPath(state, path, st);
@@ -4749,7 +4778,7 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
       <section class="panel"><header><h3>Wind-speed-to-energy sensitivity</h3><span class="computed">S = <b data-live="sens|">${fx(C().en.S, 2)}</b></span></header>
         <p>A 1 % change in wind speed changes energy by about S %. The tool finds S by nudging the mean wind speed up and down by 1 % through your power curve and Weibull distribution. Low-wind sites typically sit near 2, high-wind sites near 1.5, because output flattens at rated power.</p>
         ${segField({ path: 'energy.sensMode', label: 'Sensitivity factor', options: [['computed', 'Calculate from the power curve'], ['entered', 'Enter from my report']] })}
-        ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}
+        ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}${factorNote()}
         <p class="formula">S = (ΔE/E) ÷ (ΔU/U). The Monte Carlo uses the full non-linear response, not just S.</p></section>
       ${cardsFor('conversion')}</div>${stageNav('conversion')}`;
   }
@@ -5876,7 +5905,7 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
           ${state.energy.p50Mode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.p50', label: hyb ? 'Wind P50 before shared grid losses' : 'Net P50 at the POI', unit: 'GWh/yr', step: 0.1 })}</div>` : ''}
           <p class="computed">P50 in use: <b data-live="p50|${k}">${fx(C().en.p50, 1)} GWh/yr</b></p>
           ${segField({ path: 'energy.sensMode', label: 'Wind-speed-to-energy sensitivity', options: [['computed', 'From the power curve'], ['entered', 'From my report']] })}
-          ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}` };
+          ${state.energy.sensMode === 'entered' ? `<div class="grid2">${numField({ path: 'energy.sens', label: 'Sensitivity factor', step: 0.01 })}</div>` : ''}${factorNote()}` };
       }
       case 'w.elec': return { sum: `losses ${fx((1 - C().en.eff) * 100, 1)} % across the plant`, body: `<div data-live="losstotal|">${lossTotal()}</div>` };
       case 'grid': return hyb ? { sum: `${fx(result.model.ctx.gridMW, 0)} MW connection`, body: `<div class="grid2">${numField({ path: 'hybrid.gridMW', label: 'Export capacity at the point of interconnection', unit: 'MW', step: 1, min: 0, hint: '0 means the combined capacity.' })}</div><p class="computed" data-live="conn|">${connText()}</p>` }
@@ -7070,7 +7099,7 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
       () => CRSuite.notice('This change could not be saved to the project.'));
   }
   // lossstack: the WattOdds project LossStack built. Loss and storage items come across, energy and plant, and what its uncertainty files gave.
-  function applyLossStack(section) {
+  function applyLossStack(section, project) {
     const p = section.value && section.value.wattoddsProject;
     if (!p || typeof p !== 'object') return;
     Object.keys(p.items || {}).forEach(id => {
@@ -7080,13 +7109,25 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
     });
     const left = Lb.applyUncertainty(state, p);
     if (left.length) CRSuite.notice(`The uncertainty files are averages over the masts, so one mast carries them. Removed: ${left.join(', ')}.`);
-    if (p.energy && typeof p.energy === 'object') Object.assign(state.energy, p.energy);
+    if (p.energy && typeof p.energy === 'object') {
+      const { sensMode, sens, sensFrom, ...energy } = p.energy;
+      Object.assign(state.energy, energy);
+      const farm = p.uncertainty && p.uncertainty.sensitivity, nudge = nudgeFactor(project);
+      // WindNudge's own section is newer than the copy LossStack may hold
+      if (farm) Lb.applyFactor(state, farm);
+      else if (nudge) { if (suiteApplied.windnudge) Lb.applyFactor(state, nudge); }
+      else if (sensFrom) Lb.applyFactor(state, sensFrom);
+    }
     if (p.pv && typeof p.pv === 'object') state.pv = Object.assign(state.pv || {}, p.pv);
     if (p.plant && p.plant.nTurbines) {
       state.plant.nTurbines = p.plant.nTurbines;
       if (p.plant.ratedMW) state.plant.ratedMW = p.plant.ratedMW;
     }
     suiteApplied.lossstack = section.rev;
+  }
+  function nudgeFactor(project) {
+    const x = (((project || {}).sections || {}).windnudge || {}).value, v = x && x.export && x.export.speed_to_aep_ratio;
+    return typeof v === 'number' && v > 0 ? { value: v, tool: 'WindNudge', stage: 'one_turbine' } : null;
   }
   // windnudge / solarnudge: the sensitivity, wind climate, rating, air density and shear that the Nudge measured.
   function applyNudge(section, tool) {
@@ -7096,8 +7137,7 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
     const set = (obj, key, v) => { if (v !== null) obj[key] = v; };
     if (tool === 'windnudge') {
       const site = x.site || {}, tur = x.turbine || {}, base = x.base || {};
-      const sens = num(x.speed_to_aep_ratio);
-      if (sens !== null && sens > 0) { state.energy.sensMode = 'entered'; state.energy.sens = sens; }
+      Lb.applyFactor(state, { value: num(x.speed_to_aep_ratio), tool: 'WindNudge', stage: 'one_turbine' });
       set(state.climate, 'meanWs', num(base.hub_speed_ms));
       set(state.plant, 'hubH', num(site.hub_height_m));
       const rated = num(tur.rated_kw);
@@ -7130,7 +7170,7 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
     } else {
       state = Lb.blankProject(p.tech);
       const ls = p.sections && p.sections.lossstack;
-      if (ls) applyLossStack(ls);
+      if (ls) applyLossStack(ls, p);
       const nk = SUITE_NUDGE[p.tech], nu = nk && p.sections && p.sections[nk];
       if (nu) applyNudge(nu, nk);
     }
@@ -7156,7 +7196,7 @@ if (typeof module !== 'undefined') module.exports = ReportImport;
       if (!p || p.id !== id || !suiteProj) return;
       const sec = p.sections && p.sections[name];
       if (!sec) return;
-      if (name === 'lossstack') applyLossStack(sec); else applyNudge(sec, name);
+      if (name === 'lossstack') applyLossStack(sec, p); else applyNudge(sec, name);
       suiteProj = p;
       touch(); recompute(); renderStage(); updateChrome();
     }).catch(() => CRSuite.notice('Could not read the project. Try again.'));

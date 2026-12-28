@@ -78,6 +78,8 @@ A project from LossStack can carry the uncertainty that gokaatru, WindWhisper an
 - an item already inside another term adds nothing, and its card says which term covers it;
 - every item still at WattOdds' starting value, losses included, counts as generic and is listed in the full report under **Items without evidence**, with a line for the analyst to accept them. Picking another option or entering a value takes an item off the list. To accept the starting value as your own, enter it.
 
+The speed-to-energy factor can come from EnergyWakeCalc (the whole plant, with wakes) or WindNudge (one turbine, no wakes). EnergyWakeCalc's is used whichever arrived last. The Wind to energy step names the source, and the checks say so when it is WindNudge's. A factor you change by hand stays until the tool's own value changes.
+
 Other projects are evaluated as before. One new check applies to all of them: a P50 entered from elsewhere, with the wind climate still at the starting 7.0 m/s and k 2.0, gets a warning, because the speed-to-energy factor then isn't the site's.
 
 ## Suite project

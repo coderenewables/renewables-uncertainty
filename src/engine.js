@@ -232,6 +232,11 @@ const Engine = (() => {
     if (e.mode === 'none') return 'current';
     return Math.abs(num(st.entered && st.entered.v, NaN) - num(e.applied && e.applied.v, NaN)) < 1e-9 ? 'current' : 'edited';
   }
+  /* where the speed-to-energy factor in use came from: null when it is calculated here or typed */
+  function factorFrom(pe) {
+    const f = pe && pe.sensFrom;
+    return f && typeof f === 'object' && pe.sensMode === 'entered' && num(pe.sens, NaN) === num(f.value, 0) ? f : null;
+  }
   /* Still at WattOdds' starting value: nobody has said anything about this item. */
   function atDefault(def, st, lib) {
     const mode = st && st.mode ? st.mode : def.defaultMode;
@@ -325,7 +330,7 @@ const Engine = (() => {
       tech: 'wind', grossGWh, grossTool, netComputed, eff, p50, p50Source: source,
       cf: ctx.capacityMW > 0 ? p50 * 1000 / (ctx.capacityMW * 8760) : 0,
       grossCf: ctx.capacityMW > 0 ? grossGWh * 1000 / (ctx.capacityMW * 8760) : 0,
-      S, sCalc, sSource: sEntered ? 'entered' : 'computed', table, linearTable: sEntered,
+      S, sCalc, sSource: sEntered ? 'entered' : 'computed', sFrom: sEntered ? factorFrom(pe) : null, table, linearTable: sEntered,
       rho: ctx.rho, curveKind: ctx.curve.kind, meanPowerMW: p1,
     };
   }
@@ -775,6 +780,7 @@ const Engine = (() => {
     const add = (level, id, text, part) => out.push({ level, id, text, part: part || null });
     const windChecks = (rr, pre) => {
       const en = rr.en, ctx = rr.model.ctx;
+      if (en.sFrom && en.sFrom.tool === 'WindNudge') add('note', pre + 'sensnudge', `The speed-to-energy factor (${en.S.toFixed(2)}) is WindNudge's, for one turbine without wakes. A whole plant's is usually a little higher, so P90 may be slightly too high. Use EnergyWakeCalc's factor for a final assessment.`, 'w.turbines');
       if (en.p50Source === 'entered' && en.sSource === 'computed' && ctx.meanWs === 7 && ctx.k === 2) add('warn', pre + 'sens', `The speed-to-energy factor (${en.S.toFixed(2)}) comes from the starting wind climate of 7.0 m/s and k 2.0, not from your site. Set the mean wind speed and k, or enter the factor from your energy calculation: P90 depends on it.`, 'w.turbines');
       if (en.grossCf > 0.65) add('warn', pre + 'grosscf', `Gross capacity factor is ${(en.grossCf * 100).toFixed(0)} %. Few sites exceed 60 %: check the gross energy, the turbine count and the rated power.`, 'w.turbines');
       else if (en.grossCf > 0 && en.grossCf < 0.15) add('warn', pre + 'grosscf', `Gross capacity factor is only ${(en.grossCf * 100).toFixed(0)} %. Check the mean wind speed, the gross energy and the rated power.`, 'w.turbines');
